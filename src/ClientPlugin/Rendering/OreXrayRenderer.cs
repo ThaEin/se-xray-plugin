@@ -207,6 +207,9 @@ public static class OreXrayRenderer
         int count
     )
     {
+        // The game uploads frame matrices transposed (see MyCommon: Matrix.Transpose).
+        // HLSL cbuffer rows must therefore be built from the columns of the VRage matrix,
+        // and the projection offsets come from M13/M23, not M31/M32.
         Matrix proj = matrices.Projection;
         Matrix invView = matrices.InvViewAt0;
 
@@ -215,13 +218,13 @@ public static class OreXrayRenderer
             ProjParams = new Vector4(
                 1f / proj.M11,
                 1f / proj.M22,
-                proj.M31 / proj.M11,
-                proj.M32 / proj.M22
+                proj.M13 / proj.M11,
+                proj.M23 / proj.M22
             ),
-            InvView0 = new Vector4(invView.M11, invView.M12, invView.M13, invView.M14),
-            InvView1 = new Vector4(invView.M21, invView.M22, invView.M23, invView.M24),
-            InvView2 = new Vector4(invView.M31, invView.M32, invView.M33, invView.M34),
-            InvView3 = new Vector4(invView.M41, invView.M42, invView.M43, invView.M44),
+            InvView0 = new Vector4(invView.M11, invView.M21, invView.M31, invView.M41),
+            InvView1 = new Vector4(invView.M12, invView.M22, invView.M32, invView.M42),
+            InvView2 = new Vector4(invView.M13, invView.M23, invView.M33, invView.M43),
+            InvView3 = new Vector4(invView.M14, invView.M24, invView.M34, invView.M44),
             CameraParams = new Vector4(
                 Intensity,
                 (float)MyCommon.FrameTime.Seconds,
