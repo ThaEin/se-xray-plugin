@@ -53,6 +53,9 @@ public sealed class OreSnapshot
 
             foreach (var material in marker.Materials)
             {
+                if (material.Material == null)
+                    continue;
+
                 rawCount++;
 
                 var key = new DepositKey(voxelId, marker.CellCoord, material.Material.Index);

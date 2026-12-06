@@ -42,7 +42,9 @@ public static class OreXrayRenderer
         public unsafe fixed float Volumes[MaxVolumes * 8];
     }
 
-    private static readonly int ConstantsSize = Marshal.SizeOf(typeof(OreXrayConstants));
+    // ProjParams, InvView rows 0-3, CameraParams, CountParams = 7 float4 registers,
+    // followed by MaxVolumes * two float4 per volume.
+    private const int ConstantsSize = 7 * 16 + MaxVolumes * 32;
     private static readonly object InitLock = new object();
     private static readonly OreDepositView[] Nearest = new OreDepositView[MaxVolumes];
 
