@@ -48,7 +48,7 @@ public class Plugin : IPlugin, IHandleInputPlugin
     public void Dispose()
     {
         // Do not call harmony.UnpatchAll() here: it may break other plugins.
-        OreSnapshotPublisher.Clear();
+        OreVoxelPublisher.Clear();
         Instance = null;
     }
 
@@ -59,8 +59,7 @@ public class Plugin : IPlugin, IHandleInputPlugin
 
         try
         {
-            OreSnapshotPublisher.Update();
-            Rendering.OreDebugRenderer.Draw(OreSnapshotPublisher.Current);
+            OreVoxelPublisher.Update();
         }
         catch (Exception e)
         {
@@ -87,11 +86,11 @@ public class Plugin : IPlugin, IHandleInputPlugin
     {
         try
         {
-            var path = Path.Combine(folder, "OreXray.hlsl");
+            var path = Path.Combine(folder, "OreVoxel.hlsl");
             if (File.Exists(path))
             {
                 ShaderFilePath = path;
-                Rendering.OreXrayRenderer.SetShaderPath(path);
+                Rendering.OreVoxelRenderer.SetShaderPath(path);
                 MyLog.Default.WriteLine($"{Name}: shader found at {path}");
             }
             else
