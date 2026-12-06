@@ -1,0 +1,6 @@
+*
+!.gitignore
+!plugin.xml
+
+!src/
+!src/**

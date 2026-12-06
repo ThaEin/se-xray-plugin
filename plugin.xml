@@ -1,0 +1,29 @@
+<?xml version="1.0"?>
+<PluginData xmlns:xsd="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:type="GitHubPlugin">
+
+    <!-- The ID of the plugin, never change this -->
+    <Id>F6F76830-0E8B-420F-9C3D-3EAE50FE37C0</Id>
+
+    <!-- The name of the plugin that appears in the plugin list -->
+    <FriendlyName>SeXray</FriendlyName>
+
+    <Author>ein</Author>
+
+    <Tooltip>Shows ore deposits detected by ore detectors through terrain.</Tooltip>
+
+    <Description>Client-side visualization of ore deposits known to the vanilla HUD.
+It never reveals more than the player's own ore detectors have already scanned.</Description>
+
+    <!-- Only sources in these directories are compiled by Pulsar. -->
+    <SourceDirectories>
+        <Directory>src/ClientPlugin</Directory>
+    </SourceDirectories>
+
+    <!-- The HLSL shader must exist on disk: the game's shader compiler loads it by path.
+         The reserved asset name "AssetFolder" makes Pulsar call LoadAssets(string). -->
+    <Asset Name="AssetFolder" Path="src/ClientPlugin/Shaders" />
+
+    <!-- Local development build; no release commit yet. -->
+    <Commit>TODO</Commit>
+
+</PluginData>
