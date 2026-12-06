@@ -4,7 +4,9 @@
 // (__vertex_shader) and once as ps_5_0 (__pixel_shader). Each instance is one
 // exposed face of one ore voxel; the vertex shader expands it into a quad.
 //
-// Packed face layout: cell(6) | x(5) | y(5) | z(5) | dir(3) | material(8).
+// The structured buffer stores uint2 per face:
+//   .x = packed face: cell(6) | x(5) | y(5) | z(5) | dir(3) | material(8)
+//   .y = sRGB color packed as 0x00RRGGBB, prepared on the CPU from the palette
 // dir: 0 -X, 1 +X, 2 -Y, 3 +Y, 4 -Z, 5 +Z.
 
 struct OreCell
@@ -20,21 +22,20 @@ cbuffer OreVoxelConstants : register(b8)
     float4x4 ViewProj;   // already transposed the same way as the game matrices
     float4 Params;       // x = cell count, y = face count
     OreCell Cells[64];
-    float4 Palette[256]; // sRGB colors, converted to linear below
 };
 
-StructuredBuffer<uint> Faces : register(t0);
+StructuredBuffer<uint2> Faces : register(t0);
 
 struct VSOutput
 {
     float4 position : SV_Position;
-    float3 color    : COLOR0;
+    float3 color    : TEXCOORD1;
     float2 uv       : TEXCOORD0;
 };
 
 struct PSInput
 {
-    float3 color : COLOR0;
+    float3 color : TEXCOORD1;
     float2 uv    : TEXCOORD0;
 };
 
@@ -54,18 +55,20 @@ float Hash(uint x)
 }
 
 void __vertex_shader(
+    float3 dummyPosition : POSITION,
     uint vertexId : SV_VertexID,
     uint instanceId : SV_InstanceID,
     out VSOutput output)
 {
-    uint word = Faces[instanceId];
+    uint2 face = Faces[instanceId];
+    uint word = face.x;
+    uint rgb = face.y;
 
     uint cellIndex = word & 63u;
     uint x = (word >> 6) & 31u;
     uint y = (word >> 11) & 31u;
     uint z = (word >> 16) & 31u;
     uint dir = (word >> 21) & 7u;
-    uint material = (word >> 24) & 255u;
 
     uint axis = dir >> 1u;
     bool positive = (dir & 1u) != 0u;
@@ -107,7 +110,12 @@ void __vertex_shader(
     output.position = mul(float4(relative, 1.0), ViewProj);
     output.uv = uv;
 
-    float3 color = SrgbToLinear(Palette[material].rgb);
+    float3 srgb = float3(
+        (rgb >> 16) & 255u,
+        (rgb >> 8) & 255u,
+        rgb & 255u
+    ) / 255.0;
+
     float shade;
     if (axis == 1u)
         shade = positive ? 1.0 : 0.55;
@@ -117,7 +125,7 @@ void __vertex_shader(
         shade = 0.70;
 
     float variation = 0.88 + 0.24 * Hash(word ^ 0x9e3779b9u);
-    output.color = color * shade * variation;
+    output.color = SrgbToLinear(srgb) * shade * variation;
 }
 
 float4 __pixel_shader(PSInput input) : SV_Target0
@@ -131,5 +139,9 @@ float4 __pixel_shader(PSInput input) : SV_Target0
 
     float border = saturate(distanceToEdge * 0.5);
     float3 color = input.color * lerp(0.55, 1.0, border);
-    return float4(color, 1.0);
+
+    // DIAG: encode whether the vertex color reached the pixel shader in alpha
+    // (0.5 = zero, 1.0 = non-zero). Alpha is invisible in the final image.
+    float luminance = saturate(input.color.r + input.color.g + input.color.b);
+    return float4(color, 0.5 + 0.5 * step(1e-4, luminance));
 }

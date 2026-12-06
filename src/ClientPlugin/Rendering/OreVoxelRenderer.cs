@@ -17,18 +17,17 @@ namespace SeXray.Rendering;
 
 /// <summary>
 /// Render-thread side of the voxel overlay. Draws the extracted ore faces after
-/// tonemapping, directly over the final LDR backbuffer, so flat colors are not
-/// affected by the HDR scene values. Runs from the postfix on MyCopyToRT.Run
-/// when the copy target is the main backbuffer.
+/// tonemapping, directly over the final LDR backbuffer. Runs from the postfix on
+/// MyCopyToRT.Run when the copy target is the main backbuffer.
 /// </summary>
 public static class OreVoxelRenderer
 {
     private const int CbSlot = 8;
     private const int MaxFaces = 400_000;
-    private const int FaceStride = 4;
+    private const int FaceStride = 8; // uint2: packed word + packed color
     private const int VertexCountPerFace = 6;
-    private const int ConstantsSize =
-        5 * 16 + OreVoxelScene.MaxCells * 16 * 4 + OreVoxelScene.PaletteSize * 16;
+    private const int MaxCells = OreVoxelScene.MaxCells;
+    private const int ConstantsSize = 5 * 16 + MaxCells * 16 * 4;
 
     [StructLayout(LayoutKind.Sequential)]
     private unsafe struct OreVoxelConstants
@@ -38,8 +37,7 @@ public static class OreVoxelRenderer
         public Vector4 ViewProj2;
         public Vector4 ViewProj3;
         public Vector4 Params; // x = cell count, y = face count
-        public fixed float Cells[OreVoxelScene.MaxCells * 16];
-        public fixed float Palette[OreVoxelScene.PaletteSize * 4];
+        public fixed float Cells[MaxCells * 16];
     }
 
     private static readonly object InitLock = new();
@@ -52,12 +50,16 @@ public static class OreVoxelRenderer
 
     private static D3DBuffer s_faceBuffer;
     private static ShaderResourceView s_faceSrv;
+    private static InputLayout s_inputLayout;
+    private static D3DBuffer s_dummyVertexBuffer;
+    private static uint[] s_uploadData = Array.Empty<uint>();
     private static Texture2D s_depthTexture;
     private static DepthStencilView s_depthView;
     private static int s_depthWidth;
     private static int s_depthHeight;
     private static int s_uploadedVersion = -1;
     private static bool s_loggedFirstDraw;
+    private static bool s_loggedPixel;
 
     public static void SetShaderPath(string path)
     {
@@ -94,7 +96,7 @@ public static class OreVoxelRenderer
             return;
 
         var scene = OreVoxelPublisher.Current;
-        if (scene == null || scene.IsEmpty || scene.Cells.Length > OreVoxelScene.MaxCells)
+        if (scene == null || scene.IsEmpty || scene.Cells.Length > MaxCells)
             return;
 
         if (!EnsureShaders())
@@ -107,9 +109,10 @@ public static class OreVoxelRenderer
         var matrices = MyRender11.Environment.Matrices;
         Vector3D camera = matrices.CameraPosition;
 
+        EnsureInputLayout();
         EnsureFaceBuffer();
         EnsureDepth(destination.Size.X, destination.Size.Y);
-        UploadFaces(rc, scene);
+        UploadFaces(rc, scene, faceCount);
 
         var constants = BuildConstants(matrices, camera, scene, faceCount);
 
@@ -118,7 +121,11 @@ public static class OreVoxelRenderer
         rc.SetBlendState(null);
         rc.SetDepthStencilState(MyDepthStencilStateManager.DepthTestWrite);
         rc.SetPrimitiveTopology(PrimitiveTopology.TriangleList);
-        rc.SetInputLayout(null);
+        rc.SetInputLayout(s_inputLayout);
+        rc.DeviceContext.InputAssembler.SetVertexBuffers(
+            0,
+            new VertexBufferBinding(s_dummyVertexBuffer, 12, 0)
+        );
         rc.SetRtv(destination);
         rc.DeviceContext.OutputMerger.SetTargets(s_depthView, destination.Rtv);
         rc.DeviceContext.ClearDepthStencilView(
@@ -135,6 +142,13 @@ public static class OreVoxelRenderer
 
         rc.DeviceContext.VertexShader.SetConstantBuffer(CbSlot, cb.Buffer);
         rc.DeviceContext.VertexShader.SetShaderResource(0, s_faceSrv);
+        rc.DeviceContext.PixelShader.SetShaderResource(0, s_faceSrv);
+
+        // The hook runs after particle/billboard work; make sure no stale
+        // geometry/hull/domain shader sits between our VS and PS.
+        rc.DeviceContext.GeometryShader.Set(null);
+        rc.DeviceContext.HullShader.Set(null);
+        rc.DeviceContext.DomainShader.Set(null);
 
         rc.VertexShader.Set(s_vertexShader);
         rc.PixelShader.Set(s_pixelShader);
@@ -150,7 +164,14 @@ public static class OreVoxelRenderer
 
         rc.DrawInstanced(VertexCountPerFace, faceCount, 0, 0);
 
+        if (!s_loggedPixel)
+        {
+            s_loggedPixel = true;
+            DebugReadPixel(rc, destination);
+        }
+
         rc.DeviceContext.VertexShader.SetShaderResource(0, null);
+        rc.DeviceContext.PixelShader.SetShaderResource(0, null);
         rc.DeviceContext.VertexShader.SetConstantBuffer(CbSlot, null);
         rc.SetRtvNull();
         rc.SetDepthStencilState(null);
@@ -221,16 +242,6 @@ public static class OreVoxelRenderer
             p[15] = 0f;
         }
 
-        float* palette = constants.Palette;
-        for (int i = 0; i < OreVoxelScene.PaletteSize; i++)
-        {
-            Vector4 color = scene.Palette[i];
-            palette[i * 4] = color.X;
-            palette[i * 4 + 1] = color.Y;
-            palette[i * 4 + 2] = color.Z;
-            palette[i * 4 + 3] = color.W;
-        }
-
         return constants;
     }
 
@@ -250,7 +261,9 @@ public static class OreVoxelRenderer
             if (path == null)
             {
                 s_shaderInitialized = true;
-                MyLog.Default.Error($"{Plugin.Name}: no voxel shader file, the effect will not render");
+                MyLog.Default.Error(
+                    $"{Plugin.Name}: no voxel shader file, the effect will not render"
+                );
                 return false;
             }
 
@@ -274,6 +287,41 @@ public static class OreVoxelRenderer
             s_shaderInitialized = true;
             return s_vertexShader != MyVertexShaders.Id.NULL
                 && s_pixelShader != MyPixelShaders.Id.NULL;
+        }
+    }
+
+    private static void EnsureInputLayout()
+    {
+        if (s_inputLayout != null)
+            return;
+
+        byte[] bytecode = MyShaders.GetByteCode(s_vertexShader.InfoId);
+        var elements = new[]
+        {
+            new InputElement("POSITION", 0, Format.R32G32B32_Float, 0, 0),
+        };
+        s_inputLayout = new InputLayout(MyRender11.DeviceInstance, bytecode, elements);
+
+        using (var stream = new DataStream(6 * 12, true, true))
+        {
+            stream.WriteRange(new Vector3[6]);
+            stream.Position = 0;
+
+            var description = new BufferDescription
+            {
+                SizeInBytes = 6 * 12,
+                Usage = ResourceUsage.Immutable,
+                BindFlags = BindFlags.VertexBuffer,
+                CpuAccessFlags = CpuAccessFlags.None,
+                OptionFlags = ResourceOptionFlags.None,
+                StructureByteStride = 0,
+            };
+
+            s_dummyVertexBuffer = new D3DBuffer(
+                MyRender11.DeviceInstance,
+                stream,
+                description
+            );
         }
     }
 
@@ -310,6 +358,8 @@ public static class OreVoxelRenderer
             s_faceBuffer,
             srvDescription
         );
+
+        s_uploadData = new uint[MaxFaces * 2];
     }
 
     private static void EnsureDepth(int width, int height)
@@ -339,31 +389,169 @@ public static class OreVoxelRenderer
         s_depthHeight = height;
     }
 
-    private static void UploadFaces(MyRenderContext rc, OreVoxelScene scene)
+    private static void UploadFaces(MyRenderContext rc, OreVoxelScene scene, int faceCount)
     {
         if (s_uploadedVersion == scene.FacesVersion)
             return;
 
-        int count = Math.Min(scene.Faces.Length, MaxFaces);
+        uint[] data = s_uploadData;
+        Vector4[] palette = scene.Palette;
+
+        for (int i = 0; i < faceCount; i++)
+        {
+            uint word = scene.Faces[i];
+            uint material = (word >> 24) & 255u;
+            Vector4 color = palette[material];
+
+            uint r = ToByte(color.X) << 16;
+            uint g = ToByte(color.Y) << 8;
+            uint b = ToByte(color.Z);
+
+            data[i * 2] = word;
+            data[i * 2 + 1] = r | g | b;
+        }
+
         rc.DeviceContext.MapSubresource(
             s_faceBuffer,
             MapMode.WriteDiscard,
             SharpDX.Direct3D11.MapFlags.None,
             out DataStream stream
         );
-        stream.WriteRange(scene.Faces, 0, count);
+        stream.WriteRange(data, 0, faceCount * 2);
         rc.DeviceContext.UnmapSubresource(s_faceBuffer, 0);
         stream.Dispose();
 
         s_uploadedVersion = scene.FacesVersion;
     }
 
+    private static void DebugReadPixel(MyRenderContext rc, IRtvBindable destination)
+    {
+        try
+        {
+            int width = destination.Size.X;
+            int height = destination.Size.Y;
+
+            var colorDescription = ((Texture2D)destination.Resource).Description;
+            var colorStagingDescription = new Texture2DDescription
+            {
+                Width = width,
+                Height = height,
+                MipLevels = 1,
+                ArraySize = 1,
+                Format = colorDescription.Format,
+                SampleDescription = new SampleDescription(1, 0),
+                Usage = ResourceUsage.Staging,
+                BindFlags = BindFlags.None,
+                CpuAccessFlags = CpuAccessFlags.Read,
+                OptionFlags = ResourceOptionFlags.None,
+            };
+
+            var depthStagingDescription = new Texture2DDescription
+            {
+                Width = s_depthWidth,
+                Height = s_depthHeight,
+                MipLevels = 1,
+                ArraySize = 1,
+                Format = Format.D32_Float,
+                SampleDescription = new SampleDescription(1, 0),
+                Usage = ResourceUsage.Staging,
+                BindFlags = BindFlags.None,
+                CpuAccessFlags = CpuAccessFlags.Read,
+                OptionFlags = ResourceOptionFlags.None,
+            };
+
+            using (var colorStaging = new Texture2D(MyRender11.DeviceInstance, colorStagingDescription))
+            using (var depthStaging = new Texture2D(MyRender11.DeviceInstance, depthStagingDescription))
+            {
+                rc.DeviceContext.CopyResource(destination.Resource, colorStaging);
+                rc.DeviceContext.CopyResource(s_depthTexture, depthStaging);
+
+                var depthBox = rc.DeviceContext.MapSubresource(
+                    depthStaging,
+                    0,
+                    MapMode.Read,
+                    SharpDX.Direct3D11.MapFlags.None,
+                    out DataStream depthStream
+                );
+
+                int pixelX = -1;
+                int pixelY = -1;
+                float depthValue = 0f;
+
+                for (int y = 0; y < height && pixelX < 0; y += 8)
+                {
+                    for (int x = 0; x < width; x += 8)
+                    {
+                        depthStream.Position = (long)y * depthBox.RowPitch + x * 4;
+                        float value = depthStream.Read<float>();
+                        if (value > 0.00001f && value <= 1f)
+                        {
+                            pixelX = x;
+                            pixelY = y;
+                            depthValue = value;
+                            break;
+                        }
+                    }
+                }
+
+                rc.DeviceContext.UnmapSubresource(depthStaging, 0);
+                depthStream.Dispose();
+
+                if (pixelX < 0)
+                {
+                    MyLog.Default.WriteLine($"{Plugin.Name}: voxel debug no drawn pixel found");
+                    return;
+                }
+
+                var colorBox = rc.DeviceContext.MapSubresource(
+                    colorStaging,
+                    0,
+                    MapMode.Read,
+                    SharpDX.Direct3D11.MapFlags.None,
+                    out DataStream colorStream
+                );
+
+                colorStream.Position = (long)pixelY * colorBox.RowPitch + pixelX * 4;
+                byte b0 = colorStream.Read<byte>();
+                byte b1 = colorStream.Read<byte>();
+                byte b2 = colorStream.Read<byte>();
+                byte b3 = colorStream.Read<byte>();
+
+                rc.DeviceContext.UnmapSubresource(colorStaging, 0);
+                colorStream.Dispose();
+
+                MyLog.Default.WriteLine(
+                    $"{Plugin.Name}: voxel debug pixel ({pixelX},{pixelY}) "
+                        + $"depth={depthValue:F4} format={colorDescription.Format} "
+                        + $"bytes={b0},{b1},{b2},{b3}"
+                );
+            }
+        }
+        catch (Exception e)
+        {
+            MyLog.Default.WriteLine(
+                $"{Plugin.Name}: voxel debug pixel readback failed: {e.Message}"
+            );
+        }
+    }
+
+    private static uint ToByte(float value)
+    {
+        float clamped = value < 0f ? 0f : (value > 1f ? 1f : value);
+        return (uint)(clamped * 255f);
+    }
+
     private static void DisposeResources()
     {
+        s_inputLayout?.Dispose();
+        s_inputLayout = null;
+        s_dummyVertexBuffer?.Dispose();
+        s_dummyVertexBuffer = null;
         s_faceSrv?.Dispose();
         s_faceSrv = null;
         s_faceBuffer?.Dispose();
         s_faceBuffer = null;
+        s_uploadData = Array.Empty<uint>();
         DisposeDepth();
     }
 
