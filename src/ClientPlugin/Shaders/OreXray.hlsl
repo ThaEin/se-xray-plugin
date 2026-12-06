@@ -132,8 +132,12 @@ void __pixel_shader(PostprocessVertex input, out float4 output : SV_Target0)
         float surfaceDistance = distance - radius;
         float nearFade = smoothstep(0.0, 10.0, surfaceDistance);
 
-        float alpha = saturate((body + halo) * 0.50 * nearFade * attenuation);
-        float3 color = volume.ColorSeed.rgb * (0.80 + 0.40 * coarse);
+        // The pass runs before tonemapping, so a lit snow pixel is well above 1.0 in the
+        // HDR buffer. A half-transparent tint would still be swamped by it; the clump
+        // cores therefore go almost opaque, which reads as colored rock in daylight and
+        // still glows at night.
+        float alpha = saturate((body + halo) * 1.50 * nearFade * attenuation);
+        float3 color = volume.ColorSeed.rgb * (0.75 + 0.25 * coarse);
 
         accum += color * alpha * transmittance;
         transmittance *= 1.0 - alpha;
@@ -143,7 +147,7 @@ void __pixel_shader(PostprocessVertex input, out float4 output : SV_Target0)
     }
 
     float totalAlpha = 1.0 - transmittance;
-    const float maxAlpha = 0.85;
+    const float maxAlpha = 0.98;
     if (totalAlpha > maxAlpha)
     {
         accum *= maxAlpha / totalAlpha;
