@@ -84,7 +84,9 @@ void __pixel_shader(PostprocessVertex input, out float4 output : SV_Target0)
     float3 ray = ComputeRay(input.uv);
     float3 dir = normalize(mul(ray, (float3x3)InvView));
 
+    // Front-to-back premultiplied compositing; the volumes arrive sorted near to far.
     float3 accum = 0;
+    float transmittance = 1.0;
 
     [loop]
     for (int i = 0; i < count; i++)
@@ -125,8 +127,28 @@ void __pixel_shader(PostprocessVertex input, out float4 output : SV_Target0)
         float distance = length(center);
         float attenuation = 1.0 / (1.0 + distance * distance * 0.000012);
 
-        accum += volume.ColorSeed.rgb * (body + halo) * attenuation;
+        // Fade out when the camera is basically touching the vein: up close the overlay
+        // would otherwise cover the whole screen and hide the ore blocks themselves.
+        float surfaceDistance = distance - radius;
+        float nearFade = smoothstep(0.0, 10.0, surfaceDistance);
+
+        float alpha = saturate((body + halo) * 0.50 * nearFade * attenuation);
+        float3 color = volume.ColorSeed.rgb * (0.80 + 0.40 * coarse);
+
+        accum += color * alpha * transmittance;
+        transmittance *= 1.0 - alpha;
+
+        if (transmittance < 0.02)
+            break;
     }
 
-    output = float4(accum * CameraParams.x, 1.0);
+    float totalAlpha = 1.0 - transmittance;
+    const float maxAlpha = 0.85;
+    if (totalAlpha > maxAlpha)
+    {
+        accum *= maxAlpha / totalAlpha;
+        totalAlpha = maxAlpha;
+    }
+
+    output = float4(accum, totalAlpha);
 }

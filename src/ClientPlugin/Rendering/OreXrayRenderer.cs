@@ -20,7 +20,7 @@ public static class OreXrayRenderer
 {
     private const int MaxVolumes = 64;
     private const int CbSlot = 8;
-    private const float Intensity = 0.30f;
+    private const float Intensity = 1f;
 
     [StructLayout(LayoutKind.Sequential)]
     private struct OreVolume
@@ -102,7 +102,9 @@ public static class OreXrayRenderer
 
         rc.SetScreenViewport();
         rc.SetRasterizerState(MyRasterizerStateManager.NocullRasterizerState);
-        rc.SetBlendState(MyBlendStateManager.BlendAdditive);
+        // Premultiplied alpha, not additive: additive ore color vanishes against bright
+        // terrain, while a tinted overlay stays readable in daylight and at night.
+        rc.SetBlendState(MyBlendStateManager.BlendAlphaPremult);
         rc.SetDepthStencilState(MyDepthStencilStateManager.IgnoreDepthStencil);
         rc.SetRtv(MyGBuffer.Main.DepthStencil.DsvRo, MyGBuffer.Main.LBuffer);
 
