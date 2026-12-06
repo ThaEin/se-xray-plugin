@@ -3,6 +3,7 @@ using System.IO;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using HarmonyLib;
+using SeXray.Data;
 using SeXray.Input;
 using VRage.Plugins;
 using VRage.Utils;
@@ -47,6 +48,7 @@ public class Plugin : IPlugin, IHandleInputPlugin
     public void Dispose()
     {
         // Do not call harmony.UnpatchAll() here: it may break other plugins.
+        OreSnapshotPublisher.Clear();
         Instance = null;
     }
 
@@ -57,7 +59,8 @@ public class Plugin : IPlugin, IHandleInputPlugin
 
         try
         {
-            // M2 will publish the ore snapshot here.
+            OreSnapshotPublisher.Update();
+            Rendering.OreDebugRenderer.Draw(OreSnapshotPublisher.Current);
         }
         catch (Exception e)
         {
