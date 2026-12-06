@@ -91,6 +91,7 @@ public class Plugin : IPlugin, IHandleInputPlugin
             if (File.Exists(path))
             {
                 ShaderFilePath = path;
+                Rendering.OreXrayRenderer.SetShaderPath(path);
                 MyLog.Default.WriteLine($"{Name}: shader found at {path}");
             }
             else
