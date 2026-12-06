@@ -26,40 +26,47 @@ public readonly struct OreVoxelCell
 
 /// <summary>
 /// Immutable frame published from the simulation thread to the render thread.
-/// Faces are packed as: cell(6) | x(5) | y(5) | z(5) | dir(3) | material(8).
+/// Voxels hold one 32x32x32 grid per cell, laid out cell by cell in x + 32 * (y + 32 * z)
+/// order. A byte is zero for "not drawn" and material + 1 otherwise.
 /// </summary>
 public sealed class OreVoxelScene
 {
     public const int MaxCells = 64;
     public const int PaletteSize = 256;
+    public const int CellSizeVoxels = 32;
+    public const int VoxelsPerCell = CellSizeVoxels * CellSizeVoxels * CellSizeVoxels;
 
     public static readonly Vector4[] DefaultPalette = CreateDefaultPalette();
     public static readonly OreVoxelScene Empty = new(
         Array.Empty<OreVoxelCell>(),
-        Array.Empty<uint>(),
+        Array.Empty<byte>(),
         DefaultPalette,
+        0,
         0
     );
 
     public readonly OreVoxelCell[] Cells;
-    public readonly uint[] Faces;
+    public readonly byte[] Voxels;
     public readonly Vector4[] Palette;
-    public readonly int FacesVersion;
+    public readonly int Version;
+    public readonly int TotalVoxels;
 
     public OreVoxelScene(
         OreVoxelCell[] cells,
-        uint[] faces,
+        byte[] voxels,
         Vector4[] palette,
-        int facesVersion
+        int version,
+        int totalVoxels
     )
     {
         Cells = cells;
-        Faces = faces;
+        Voxels = voxels;
         Palette = palette;
-        FacesVersion = facesVersion;
+        Version = version;
+        TotalVoxels = totalVoxels;
     }
 
-    public bool IsEmpty => Cells.Length == 0 || Faces.Length == 0;
+    public bool IsEmpty => Cells.Length == 0 || TotalVoxels == 0;
 
     private static Vector4[] CreateDefaultPalette()
     {

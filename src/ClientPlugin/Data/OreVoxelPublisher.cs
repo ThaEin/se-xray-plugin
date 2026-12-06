@@ -21,7 +21,6 @@ namespace SeXray.Data;
 public static class OreVoxelPublisher
 {
     private const int MaxCells = OreVoxelScene.MaxCells;
-    private const int MaxFaces = 400_000;
     private const int UpdateIntervalMs = 100;
     private const int ExtractionBudgetMs = 8;
 
@@ -42,8 +41,8 @@ public static class OreVoxelPublisher
     private static bool s_paletteDirty;
 
     private static CachedCell[] s_lastSequence = Array.Empty<CachedCell>();
-    private static uint[] s_lastFaces = Array.Empty<uint>();
-    private static int s_facesVersion;
+    private static byte[] s_lastVoxels = Array.Empty<byte>();
+    private static int s_version;
     private static long s_lastUpdateMs = -1000;
     private static string s_lastLog;
 
@@ -85,8 +84,8 @@ public static class OreVoxelPublisher
         Cache.Clear();
         Groups.Clear();
         s_lastSequence = Array.Empty<CachedCell>();
-        s_lastFaces = Array.Empty<uint>();
-        s_facesVersion = 0;
+        s_lastVoxels = Array.Empty<byte>();
+        s_version = 0;
         s_lastLog = null;
         s_lastUpdateMs = -1000;
 
@@ -183,7 +182,7 @@ public static class OreVoxelPublisher
         for (int i = 0; i < count; i++)
             Selected.Add(Candidates[i]);
 
-        // Stable order across frames: face records are rebuilt only when this
+        // Stable order across frames: voxel grids are rebuilt only when this
         // sequence of cached cells changes, not when the player moves.
         Selected.Sort(static (a, b) => a.Key.CompareTo(b.Key));
     }
@@ -225,7 +224,7 @@ public static class OreVoxelPublisher
             if (Timer.ElapsedMilliseconds - start >= ExtractionBudgetMs)
                 break;
 
-            uint[] faces;
+            byte[] voxels;
             int voxelCount;
             bool failed = false;
 
@@ -237,12 +236,12 @@ public static class OreVoxelPublisher
                         group.Materials,
                         group.MarkerPositions,
                         out _,
-                        out faces,
+                        out voxels,
                         out voxelCount,
                         out _
                     ))
                 {
-                    faces = Array.Empty<uint>();
+                    voxels = Array.Empty<byte>();
                     voxelCount = 0;
                     failed = true;
                 }
@@ -250,7 +249,7 @@ public static class OreVoxelPublisher
             catch (Exception e)
             {
                 // Keep the plugin alive; an unreadable cell is simply not drawn.
-                faces = Array.Empty<uint>();
+                voxels = Array.Empty<byte>();
                 voxelCount = 0;
                 failed = true;
                 MyLog.Default.Error(
@@ -262,7 +261,7 @@ public static class OreVoxelPublisher
                 group.Key,
                 group.Map,
                 group.Materials,
-                faces,
+                voxels,
                 voxelCount,
                 failed,
                 Timer.ElapsedMilliseconds + 2_000
@@ -273,29 +272,24 @@ public static class OreVoxelPublisher
     private static void PublishScene()
     {
         Included.Clear();
-        int totalFaces = 0;
         int totalVoxels = 0;
 
         for (int i = 0; i < Selected.Count; i++)
         {
             if (!Cache.TryGetValue(Selected[i].Key, out var cached))
                 continue;
-            if (cached.Faces.Length == 0)
+            if (cached.Voxels.Length == 0 || cached.VoxelCount == 0)
                 continue;
 
             Included.Add(cached);
-            totalFaces += cached.Faces.Length;
             totalVoxels += cached.VoxelCount;
-
-            if (totalFaces >= MaxFaces)
-                break;
         }
 
         if (Included.Count == 0)
         {
             s_scene = OreVoxelScene.Empty;
             s_lastSequence = Array.Empty<CachedCell>();
-            s_lastFaces = Array.Empty<uint>();
+            s_lastVoxels = Array.Empty<byte>();
             return;
         }
 
@@ -318,23 +312,22 @@ public static class OreVoxelPublisher
             OreVoxelExtractor.GetCellView(Included[i].Map, Included[i].Key.Cell, out cells[i]);
 
         bool sameSequence = SameSequence(Included);
-        uint[] faces;
+        byte[] voxels;
         if (sameSequence)
         {
-            faces = s_lastFaces;
+            voxels = s_lastVoxels;
         }
         else
         {
-            faces = BuildFaces(Included);
-            s_lastFaces = faces;
+            voxels = BuildVoxels(Included);
+            s_lastVoxels = voxels;
             s_lastSequence = Included.ToArray();
-            s_facesVersion++;
+            s_version++;
         }
 
-        s_scene = new OreVoxelScene(cells, faces, s_palette, s_facesVersion);
+        s_scene = new OreVoxelScene(cells, voxels, s_palette, s_version, totalVoxels);
 
-        string summary =
-            $"voxel scene {cells.Length} cells, {faces.Length} faces, {totalVoxels} voxels";
+        string summary = $"voxel scene {cells.Length} cells, {totalVoxels} voxels";
         if (summary != s_lastLog)
         {
             s_lastLog = summary;
@@ -356,35 +349,18 @@ public static class OreVoxelPublisher
         return true;
     }
 
-    private static uint[] BuildFaces(List<CachedCell> included)
+    private static byte[] BuildVoxels(List<CachedCell> included)
     {
-        int total = 0;
-        for (int i = 0; i < included.Count; i++)
-        {
-            total += included[i].Faces.Length;
-            if (total >= MaxFaces)
-            {
-                total = MaxFaces;
-                break;
-            }
-        }
-
-        var faces = new uint[total];
+        var voxels = new byte[included.Count * OreVoxelScene.VoxelsPerCell];
         int offset = 0;
 
-        for (int cell = 0; cell < included.Count && offset < total; cell++)
+        for (int i = 0; i < included.Count; i++)
         {
-            uint[] source = included[cell].Faces;
-            int copy = Math.Min(source.Length, total - offset);
-            uint cellBits = (uint)cell & 63u;
-
-            for (int i = 0; i < copy; i++)
-                faces[offset + i] = (source[i] & ~63u) | cellBits;
-
-            offset += copy;
+            Array.Copy(included[i].Voxels, 0, voxels, offset, OreVoxelScene.VoxelsPerCell);
+            offset += OreVoxelScene.VoxelsPerCell;
         }
 
-        return faces;
+        return voxels;
     }
 
     private static Vector3D GetReferencePosition()
@@ -508,7 +484,7 @@ public static class OreVoxelPublisher
         public readonly MyVoxelBase Map;
         public readonly CellKey Key;
         public readonly bool[] Materials;
-        public readonly uint[] Faces;
+        public readonly byte[] Voxels;
         public readonly int VoxelCount;
         public readonly bool Failed;
         public readonly long RetryAtMs;
@@ -517,7 +493,7 @@ public static class OreVoxelPublisher
             CellKey key,
             MyVoxelBase map,
             bool[] materials,
-            uint[] faces,
+            byte[] voxels,
             int voxelCount,
             bool failed,
             long retryAtMs
@@ -526,7 +502,7 @@ public static class OreVoxelPublisher
             Key = key;
             Map = map;
             Materials = (bool[])materials.Clone();
-            Faces = faces;
+            Voxels = voxels;
             VoxelCount = voxelCount;
             Failed = failed;
             RetryAtMs = retryAtMs;

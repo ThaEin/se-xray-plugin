@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Generic;
 using Sandbox.Game.Entities;
 using VRage.Utils;
 using VRage.Voxels;
@@ -8,29 +7,20 @@ using VRageMath;
 namespace SeXray.Data;
 
 /// <summary>
-/// Reads the client-side voxel storage for a single marker cell and builds the
-/// exposed ore faces. Only voxels whose material was reported by a detector in
-/// that cell are considered, so the plugin never reveals an unmarked ore.
+/// Reads the client-side voxel storage for a single marker cell and builds a
+/// 32x32x32 material grid. Only voxels whose material was reported by a detector
+/// in that cell are considered, so the plugin never reveals an unmarked ore.
 /// </summary>
 internal static class OreVoxelExtractor
 {
-    public const int CellSizeVoxels = 32;
+    public const int CellSizeVoxels = OreVoxelScene.CellSizeVoxels;
 
     // CellCoord = storage LOD0 voxel >> 5 (QUERY_LOD 2 + 3 bits per cell).
     public const int CellShift = 5;
 
     private const int IsoLevel = 127;
-    private const int MaxFacesPerCell = 150_000;
 
-    private static readonly Vector3I[] NeighborOffsets =
-    {
-        new(-1, 0, 0),
-        new(1, 0, 0),
-        new(0, -1, 0),
-        new(0, 1, 0),
-        new(0, 0, -1),
-        new(0, 0, 1),
-    };
+    private static bool s_loggedMaterialOverflow;
 
     public static void GetCellView(MyVoxelBase map, Vector3I cell, out OreVoxelCell view)
     {
@@ -62,7 +52,8 @@ internal static class OreVoxelExtractor
     }
 
     /// <summary>
-    /// Extracts all marked faces of one cell. Returns false when the storage is
+    /// Extracts the marked voxels of one cell as a 32x32x32 material grid
+    /// (0 = empty, material + 1 otherwise). Returns false when the storage is
     /// unavailable; <paramref name="view"/> is still filled in that case.
     /// </summary>
     public static bool TryExtract(
@@ -71,12 +62,12 @@ internal static class OreVoxelExtractor
         bool[] markedMaterials,
         Vector3D[] markerWorldPositions,
         out OreVoxelCell view,
-        out uint[] faces,
+        out byte[] voxels,
         out int voxelCount,
         out double maxCentroidError
     )
     {
-        faces = Array.Empty<uint>();
+        voxels = Array.Empty<byte>();
         voxelCount = 0;
         maxCentroidError = 0;
         GetCellView(map, cell, out view);
@@ -93,8 +84,8 @@ internal static class OreVoxelExtractor
         Vector3I cellMax = cellMin + (CellSizeVoxels - 1);
 
         Vector3I storageMax = storage.Size - Vector3I.One;
-        Vector3I readMin = Vector3I.Max(cellMin - Vector3I.One, Vector3I.Zero);
-        Vector3I readMax = Vector3I.Min(cellMax + Vector3I.One, storageMax);
+        Vector3I readMin = Vector3I.Max(cellMin, Vector3I.Zero);
+        Vector3I readMax = Vector3I.Min(cellMax, storageMax);
 
         if (
             readMax.X < readMin.X
@@ -127,7 +118,7 @@ internal static class OreVoxelExtractor
         if (!pinned)
             return false;
 
-        var result = new List<uint>(4096);
+        var grid = new byte[OreVoxelScene.VoxelsPerCell];
         var centroidSums = new Vector3D[256];
         var centroidCounts = new int[256];
 
@@ -147,6 +138,8 @@ internal static class OreVoxelExtractor
                 if (dy < 0 || dy >= readSize.Y)
                     continue;
 
+                int row = y * CellSizeVoxels;
+
                 for (int x = 0; x < CellSizeVoxels; x++)
                 {
                     int dx = offsetX + x;
@@ -160,7 +153,23 @@ internal static class OreVoxelExtractor
                     if (!markedMaterials[material])
                         continue;
 
+                    // 0 means "not drawn", so the stored value is material + 1.
+                    // Material 255 would collide with zero after the +1 wrap.
+                    if (material == byte.MaxValue)
+                    {
+                        if (!s_loggedMaterialOverflow)
+                        {
+                            s_loggedMaterialOverflow = true;
+                            MyLog.Default.Error(
+                                $"{Plugin.Name}: voxel material 255 cannot be encoded, skipping it"
+                            );
+                        }
+                        continue;
+                    }
+
+                    grid[x + row + z * CellSizeVoxels * CellSizeVoxels] = (byte)(material + 1);
                     voxelCount++;
+
                     if (centroidCounts[material] < int.MaxValue)
                     {
                         centroidSums[material] += new Vector3D(
@@ -172,30 +181,6 @@ internal static class OreVoxelExtractor
                                 + (y + 0.5) * view.BasisY.Z + (z + 0.5) * view.BasisZ.Z
                         );
                         centroidCounts[material]++;
-                    }
-
-                    if (result.Count >= MaxFacesPerCell)
-                        continue;
-
-                    for (int dir = 0; dir < 6; dir++)
-                    {
-                        Vector3I offset = NeighborOffsets[dir];
-                        int nx = dx + offset.X;
-                        int ny = dy + offset.Y;
-                        int nz = dz + offset.Z;
-
-                        bool same =
-                            nx >= 0
-                            && nx < readSize.X
-                            && ny >= 0
-                            && ny < readSize.Y
-                            && nz >= 0
-                            && nz < readSize.Z
-                            && data.Content(nx, ny, nz) > IsoLevel
-                            && MaterialAt(data, nx, ny, nz) == material;
-
-                        if (!same)
-                            result.Add(PackFace(x, y, z, dir, material));
                     }
                 }
             }
@@ -217,7 +202,7 @@ internal static class OreVoxelExtractor
             );
         }
 
-        faces = result.Count == 0 ? Array.Empty<uint>() : result.ToArray();
+        voxels = grid;
         return true;
     }
 
@@ -226,13 +211,4 @@ internal static class OreVoxelExtractor
         var position = new Vector3I(x, y, z);
         return data.Material(data.ComputeLinear(ref position));
     }
-
-    // cell(6) | x(5) | y(5) | z(5) | dir(3) | material(8) — the cell index is
-    // OR-ed in by the publisher when the scene is composed.
-    private static uint PackFace(int x, int y, int z, int dir, byte material) =>
-        ((uint)x << 6)
-        | ((uint)y << 11)
-        | ((uint)z << 16)
-        | ((uint)dir << 21)
-        | ((uint)material << 24);
 }
