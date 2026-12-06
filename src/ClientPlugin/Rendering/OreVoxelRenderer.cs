@@ -57,6 +57,7 @@ public static class OreVoxelRenderer
     private static int s_depthWidth;
     private static int s_depthHeight;
     private static int s_uploadedVersion = -1;
+    private static bool s_loggedFirstDraw;
 
     public static void SetShaderPath(string path)
     {
@@ -137,6 +138,16 @@ public static class OreVoxelRenderer
 
         rc.VertexShader.Set(s_vertexShader);
         rc.PixelShader.Set(s_pixelShader);
+
+        if (!s_loggedFirstDraw)
+        {
+            s_loggedFirstDraw = true;
+            MyLog.Default.WriteLine(
+                $"{Plugin.Name}: voxel pass drawing {faceCount} faces from "
+                    + $"{scene.Cells.Length} cells"
+            );
+        }
+
         rc.DrawInstanced(VertexCountPerFace, faceCount, 0, 0);
 
         rc.DeviceContext.VertexShader.SetShaderResource(0, null);
@@ -247,6 +258,11 @@ public static class OreVoxelRenderer
             {
                 s_vertexShader = MyVertexShaders.Create(path);
                 s_pixelShader = MyPixelShaders.Create(path);
+                if (
+                    s_vertexShader != MyVertexShaders.Id.NULL
+                    && s_pixelShader != MyPixelShaders.Id.NULL
+                )
+                    MyLog.Default.WriteLine($"{Plugin.Name}: voxel shaders compiled from {path}");
             }
             catch (Exception e)
             {

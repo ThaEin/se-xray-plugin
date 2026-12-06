@@ -225,19 +225,37 @@ public static class OreVoxelPublisher
             if (Timer.ElapsedMilliseconds - start >= ExtractionBudgetMs)
                 break;
 
-            if (!OreVoxelExtractor.TryExtract(
-                    group.Map,
-                    group.Key.Cell,
-                    group.Materials,
-                    group.MarkerPositions,
-                    out _,
-                    out uint[] faces,
-                    out int voxelCount,
-                    out double maxError
-                ))
+            uint[] faces;
+            int voxelCount;
+            bool failed = false;
+
+            try
             {
+                if (!OreVoxelExtractor.TryExtract(
+                        group.Map,
+                        group.Key.Cell,
+                        group.Materials,
+                        group.MarkerPositions,
+                        out _,
+                        out faces,
+                        out voxelCount,
+                        out _
+                    ))
+                {
+                    faces = Array.Empty<uint>();
+                    voxelCount = 0;
+                    failed = true;
+                }
+            }
+            catch (Exception e)
+            {
+                // Keep the plugin alive; an unreadable cell is simply not drawn.
                 faces = Array.Empty<uint>();
                 voxelCount = 0;
+                failed = true;
+                MyLog.Default.Error(
+                    $"{Plugin.Name}: failed to extract voxel cell {group.Key.Cell}: {e.Message}"
+                );
             }
 
             Cache[group.Key] = new CachedCell(
@@ -245,7 +263,9 @@ public static class OreVoxelPublisher
                 group.Map,
                 group.Materials,
                 faces,
-                voxelCount
+                voxelCount,
+                failed,
+                Timer.ElapsedMilliseconds + 2_000
             );
         }
     }
@@ -490,13 +510,17 @@ public static class OreVoxelPublisher
         public readonly bool[] Materials;
         public readonly uint[] Faces;
         public readonly int VoxelCount;
+        public readonly bool Failed;
+        public readonly long RetryAtMs;
 
         public CachedCell(
             CellKey key,
             MyVoxelBase map,
             bool[] materials,
             uint[] faces,
-            int voxelCount
+            int voxelCount,
+            bool failed,
+            long retryAtMs
         )
         {
             Key = key;
@@ -504,6 +528,8 @@ public static class OreVoxelPublisher
             Materials = (bool[])materials.Clone();
             Faces = faces;
             VoxelCount = voxelCount;
+            Failed = failed;
+            RetryAtMs = retryAtMs;
         }
 
         public bool Matches(Group group)
@@ -517,7 +543,11 @@ public static class OreVoxelPublisher
                     return false;
             }
 
-            return true;
+            // A transient storage failure is retried after a short delay.
+            if (Failed && Timer.ElapsedMilliseconds < RetryAtMs)
+                return true;
+
+            return !Failed;
         }
     }
 }
