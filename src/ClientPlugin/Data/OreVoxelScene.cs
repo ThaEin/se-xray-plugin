@@ -40,6 +40,7 @@ public sealed class OreVoxelScene
     public static readonly OreVoxelScene Empty = new(
         Array.Empty<OreVoxelCell>(),
         Array.Empty<byte>(),
+        Array.Empty<float>(),
         DefaultPalette,
         0,
         0
@@ -47,6 +48,7 @@ public sealed class OreVoxelScene
 
     public readonly OreVoxelCell[] Cells;
     public readonly byte[] Voxels;
+    public readonly float[] CellFade;
     public readonly Vector4[] Palette;
     public readonly int Version;
     public readonly int TotalVoxels;
@@ -54,6 +56,7 @@ public sealed class OreVoxelScene
     public OreVoxelScene(
         OreVoxelCell[] cells,
         byte[] voxels,
+        float[] cellFade,
         Vector4[] palette,
         int version,
         int totalVoxels
@@ -61,6 +64,7 @@ public sealed class OreVoxelScene
     {
         Cells = cells;
         Voxels = voxels;
+        CellFade = cellFade;
         Palette = palette;
         Version = version;
         TotalVoxels = totalVoxels;
