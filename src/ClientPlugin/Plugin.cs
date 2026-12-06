@@ -60,7 +60,6 @@ public class Plugin : IPlugin, IHandleInputPlugin
         try
         {
             OreSnapshotPublisher.Update();
-            Rendering.OreDebugRenderer.Draw(OreSnapshotPublisher.Current);
         }
         catch (Exception e)
         {

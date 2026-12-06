@@ -34,6 +34,36 @@ float Hash13(float3 p)
     return frac((p.x + p.y) * p.z);
 }
 
+// Trilinear value noise; cheap enough to evaluate once per volume and pixel.
+float ValueNoise(float3 p)
+{
+    float3 cell = floor(p);
+    float3 f = frac(p);
+    f = f * f * (3.0 - 2.0 * f);
+
+    float n000 = Hash13(cell + float3(0, 0, 0));
+    float n100 = Hash13(cell + float3(1, 0, 0));
+    float n010 = Hash13(cell + float3(0, 1, 0));
+    float n110 = Hash13(cell + float3(1, 1, 0));
+    float n001 = Hash13(cell + float3(0, 0, 1));
+    float n101 = Hash13(cell + float3(1, 0, 1));
+    float n011 = Hash13(cell + float3(0, 1, 1));
+    float n111 = Hash13(cell + float3(1, 1, 1));
+
+    float nx00 = lerp(n000, n100, f.x);
+    float nx10 = lerp(n010, n110, f.x);
+    float nx01 = lerp(n001, n101, f.x);
+    float nx11 = lerp(n011, n111, f.x);
+    float nxy0 = lerp(nx00, nx10, f.y);
+    float nxy1 = lerp(nx01, nx11, f.y);
+    return lerp(nxy0, nxy1, f.z);
+}
+
+float Fbm(float3 p)
+{
+    return ValueNoise(p) * 0.65 + ValueNoise(p * 2.07 + 19.3) * 0.35;
+}
+
 float3 ComputeRay(float2 uv)
 {
     float3 offset = float3(ProjParams.z, ProjParams.w, 0);
@@ -77,13 +107,25 @@ void __pixel_shader(PostprocessVertex input, out float4 output : SV_Target0)
             continue;
 
         float radial = saturate(1.0 - dist2 / radius2);
-        float glow = radial * radial;
-
-        // Stable blocky modulation per deposit; the seed prevents flicker between frames.
         float seed = volume.ColorSeed.w;
-        float noise = 0.55 + 0.45 * Hash13(center * 0.15 + seed * 31.7);
 
-        accum += volume.ColorSeed.rgb * glow * noise;
+        // Position relative to the deposit center, so the pattern stays anchored to the
+        // ore instead of swimming through it as the camera moves.
+        float3 local = dir * tClosest - center;
+
+        float coarse = Fbm(local * 0.16 + seed * 41.0);
+        float fine = ValueNoise(local * 0.55 + seed * 13.0);
+
+        // Clumpy body with soft edges: the coarse layer breaks the perfect sphere into
+        // rock-like clumps, the fine layer adds granular texture like the ore itself.
+        float clumps = smoothstep(0.30, 0.78, coarse);
+        float body = radial * radial * (0.12 + 1.25 * clumps) * (0.75 + 0.35 * fine);
+        float halo = radial * 0.06;
+
+        float distance = length(center);
+        float attenuation = 1.0 / (1.0 + distance * distance * 0.000012);
+
+        accum += volume.ColorSeed.rgb * (body + halo) * attenuation;
     }
 
     output = float4(accum * CameraParams.x, 1.0);

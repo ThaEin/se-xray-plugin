@@ -20,7 +20,7 @@ public static class OreXrayRenderer
 {
     private const int MaxVolumes = 64;
     private const int CbSlot = 8;
-    private const float Intensity = 0.35f;
+    private const float Intensity = 0.30f;
 
     [StructLayout(LayoutKind.Sequential)]
     private struct OreVolume
