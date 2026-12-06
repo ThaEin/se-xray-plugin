@@ -63,9 +63,15 @@ void __pixel_shader(PostprocessVertex input, out float4 output : SV_Target0)
         float3 center = volume.PosRadius.xyz;
         float radius = volume.PosRadius.w;
 
-        // Camera is the origin. Closest approach of the ray to the sphere center.
-        float b = dot(-center, dir);
-        float dist2 = dot(center, center) - b * b;
+        // Camera is the origin. Reject volumes behind the camera: without this test the
+        // infinite line through the pixel also hits spheres behind the player, drawing
+        // mirrored ghosts of them in the opposite part of the screen.
+        float tClosest = dot(center, dir);
+        if (tClosest <= 0.0)
+            continue;
+
+        // Squared distance from the sphere center to the ray line.
+        float dist2 = dot(center, center) - tClosest * tClosest;
         float radius2 = radius * radius;
         if (dist2 >= radius2)
             continue;
