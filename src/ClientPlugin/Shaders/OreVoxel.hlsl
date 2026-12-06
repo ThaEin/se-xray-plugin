@@ -101,4 +101,5 @@ float4 __pixel_shader(PostprocessVertex input) : SV_Target0
         return float4(0.8, 0.15, 0.1, Params.w);
 
     discard;
+    return float4(0, 0, 0, 0);
 }
