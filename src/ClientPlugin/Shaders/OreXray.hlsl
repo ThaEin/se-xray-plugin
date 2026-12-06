@@ -115,14 +115,14 @@ void __pixel_shader(PostprocessVertex input, out float4 output : SV_Target0)
         // ore instead of swimming through it as the camera moves.
         float3 local = dir * tClosest - center;
 
-        float coarse = Fbm(local * 0.16 + seed * 41.0);
-        float fine = ValueNoise(local * 0.55 + seed * 13.0);
+        float coarse = Fbm(local * 0.35 + seed * 41.0);
+        float fine = ValueNoise(local * 1.10 + seed * 13.0);
 
-        // Clumpy body with soft edges: the coarse layer breaks the perfect sphere into
-        // rock-like clumps, the fine layer adds granular texture like the ore itself.
-        float clumps = smoothstep(0.30, 0.78, coarse);
-        float body = radial * radial * (0.12 + 1.25 * clumps) * (0.75 + 0.35 * fine);
-        float halo = radial * 0.06;
+        // Clumpy body: the coarse layer breaks the sphere into rock-like chunks, the fine
+        // layer adds granular ore texture. No wide halo: it turned the whole scanned area
+        // into a dirty film instead of discrete veins.
+        float clumps = smoothstep(0.35, 0.70, coarse);
+        float body = radial * radial * (0.06 + 1.35 * clumps) * (0.70 + 0.40 * fine);
 
         float distance = length(center);
         float attenuation = 1.0 / (1.0 + distance * distance * 0.000012);
@@ -136,8 +136,8 @@ void __pixel_shader(PostprocessVertex input, out float4 output : SV_Target0)
         // HDR buffer. A half-transparent tint would still be swamped by it; the clump
         // cores therefore go almost opaque, which reads as colored rock in daylight and
         // still glows at night.
-        float alpha = saturate((body + halo) * 1.50 * nearFade * attenuation);
-        float3 color = volume.ColorSeed.rgb * (0.75 + 0.25 * coarse);
+        float alpha = saturate(body * 1.20 * nearFade * attenuation);
+        float3 color = volume.ColorSeed.rgb * (0.85 + 0.15 * coarse);
 
         accum += color * alpha * transmittance;
         transmittance *= 1.0 - alpha;

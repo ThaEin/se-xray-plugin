@@ -190,8 +190,11 @@ public static class OreSnapshotPublisher
 
 internal static class OreXraySettings
 {
-    /// <summary>Half of the vanilla deposit cell size (32 m), slightly widened for overlap.</summary>
-    public const float CellRadius = 16f;
+    /// <summary>
+    /// The vanilla cell is 32 m, but its ore rarely fills the whole cell. A smaller volume
+    /// keeps neighbouring deposits from merging into one screen-filling blanket.
+    /// </summary>
+    public const float CellRadius = 12f;
 
     public const int MaxDeposits = 512;
 
