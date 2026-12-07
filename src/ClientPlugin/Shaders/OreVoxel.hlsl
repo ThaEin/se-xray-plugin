@@ -13,10 +13,11 @@ struct PostprocessVertex
 
 struct OreCell
 {
-    float4 Origin;  // xyz = camera-relative world position of the cell voxel (0,0,0)
-    float4 BasisX;  // world direction of one +1 voxel step
-    float4 BasisY;
-    float4 BasisZ;
+    float4 Origin;      // xyz = camera-relative world position of the cell voxel (0,0,0)
+    float4 BasisX;      // xyz = world direction of one +1 voxel step, w = 1 / |BasisX|^2
+    float4 BasisY;      // w = 1 / |BasisY|^2
+    float4 BasisZ;      // w = 1 / |BasisZ|^2
+    float4 LocalOrigin; // xyz = ray origin already transformed into cell-local voxels
 };
 
 cbuffer OreVoxelConstants : register(b8)
@@ -24,6 +25,7 @@ cbuffer OreVoxelConstants : register(b8)
     float4   ProjParams;
     float4x4 InvView;    // transposed the same way as the game matrices
     float4   Params;     // x = cell count, y = version, z = time, w = alpha
+    float4   Spheres[64]; // xyz = camera-relative cell center, w = bounding radius
     OreCell  Cells[64];
     float4   Palette[256];
 };
@@ -191,25 +193,22 @@ float4 __pixel_shader(PostprocessVertex input) : SV_Target0
     // unrolled dynamically by the driver
     for (int i = 0; i < count; i++)
     {
+        // Cheap bounding-sphere rejection in world space: most cells are not
+        // anywhere near this pixel's ray, and this test avoids touching the
+        // full cell data or doing any divisions for them.
+        float4 sphere = Spheres[i];
+        float along = dot(sphere.xyz, direction);
+        float distance2 = dot(sphere.xyz, sphere.xyz) - along * along;
+        if (along < -sphere.w || distance2 > sphere.w * sphere.w)
+            continue;
+
         OreCell cell = Cells[i];
 
-        float3 basisX = cell.BasisX.xyz;
-        float3 basisY = cell.BasisY.xyz;
-        float3 basisZ = cell.BasisZ.xyz;
-
-        float scaleX = dot(basisX, basisX);
-        float scaleY = dot(basisY, basisY);
-        float scaleZ = dot(basisZ, basisZ);
-
-        float3 localOrigin = float3(
-            dot(-cell.Origin.xyz, basisX) / scaleX,
-            dot(-cell.Origin.xyz, basisY) / scaleY,
-            dot(-cell.Origin.xyz, basisZ) / scaleZ
-        );
+        float3 localOrigin = cell.LocalOrigin.xyz;
         float3 localDirection = float3(
-            dot(direction, basisX) / scaleX,
-            dot(direction, basisY) / scaleY,
-            dot(direction, basisZ) / scaleZ
+            dot(direction, cell.BasisX.xyz) * cell.BasisX.w,
+            dot(direction, cell.BasisY.xyz) * cell.BasisY.w,
+            dot(direction, cell.BasisZ.xyz) * cell.BasisZ.w
         );
 
         float t;

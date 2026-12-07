@@ -28,7 +28,12 @@ public static class OreVoxelRenderer
     private const int TextureDepth = MaxCells * CellSize;
     private const int TextureSliceBytes = CellSize * CellSize;
     private const int ConstantsSize =
-        16 + 4 * 16 + 16 + MaxCells * 16 * 4 + OreVoxelScene.PaletteSize * 16;
+        16
+        + 4 * 16
+        + 16
+        + MaxCells * 16
+        + MaxCells * 16 * 5
+        + OreVoxelScene.PaletteSize * 16;
 
     [StructLayout(LayoutKind.Sequential)]
     private unsafe struct OreVoxelConstants
@@ -39,7 +44,8 @@ public static class OreVoxelRenderer
         public Vector4 InvView2;
         public Vector4 InvView3;
         public Vector4 Params; // x = cell count, y = version, z = time, w = alpha
-        public fixed float Cells[MaxCells * 16];
+        public fixed float Spheres[MaxCells * 4]; // camera-relative center + radius
+        public fixed float Cells[MaxCells * 20];
         public fixed float Palette[OreVoxelScene.PaletteSize * 4];
     }
 
@@ -165,12 +171,31 @@ public static class OreVoxelRenderer
             ),
         };
 
+        float* spheres = constants.Spheres;
         float* cells = constants.Cells;
         for (int i = 0; i < scene.Cells.Length; i++)
         {
             OreVoxelCell cell = scene.Cells[i];
             Vector3 origin = (Vector3)(cell.WorldOrigin - camera);
-            float* p = cells + i * 16;
+
+            float scaleX = cell.BasisX.LengthSquared();
+            float scaleY = cell.BasisY.LengthSquared();
+            float scaleZ = cell.BasisZ.LengthSquared();
+            float inverseX = scaleX > 0f ? 1f / scaleX : 0f;
+            float inverseY = scaleY > 0f ? 1f / scaleY : 0f;
+            float inverseZ = scaleZ > 0f ? 1f / scaleZ : 0f;
+
+            Vector3 center =
+                origin + (cell.BasisX + cell.BasisY + cell.BasisZ) * (CellSize * 0.5f);
+            float radius = CellSize * 0.5f * (float)Math.Sqrt(scaleX + scaleY + scaleZ);
+
+            float* sphere = spheres + i * 4;
+            sphere[0] = center.X;
+            sphere[1] = center.Y;
+            sphere[2] = center.Z;
+            sphere[3] = radius;
+
+            float* p = cells + i * 20;
             p[0] = origin.X;
             p[1] = origin.Y;
             p[2] = origin.Z;
@@ -178,15 +203,19 @@ public static class OreVoxelRenderer
             p[4] = cell.BasisX.X;
             p[5] = cell.BasisX.Y;
             p[6] = cell.BasisX.Z;
-            p[7] = 0f;
+            p[7] = inverseX;
             p[8] = cell.BasisY.X;
             p[9] = cell.BasisY.Y;
             p[10] = cell.BasisY.Z;
-            p[11] = 0f;
+            p[11] = inverseY;
             p[12] = cell.BasisZ.X;
             p[13] = cell.BasisZ.Y;
             p[14] = cell.BasisZ.Z;
-            p[15] = 0f;
+            p[15] = inverseZ;
+            p[16] = -Vector3.Dot(origin, cell.BasisX) * inverseX;
+            p[17] = -Vector3.Dot(origin, cell.BasisY) * inverseY;
+            p[18] = -Vector3.Dot(origin, cell.BasisZ) * inverseZ;
+            p[19] = 0f;
         }
 
         float* palette = constants.Palette;
