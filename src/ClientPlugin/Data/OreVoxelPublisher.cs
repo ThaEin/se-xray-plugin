@@ -28,9 +28,9 @@ public static class OreVoxelPublisher
     private static readonly Stopwatch Timer = Stopwatch.StartNew();
     private static readonly Dictionary<CellKey, Group> Groups = new();
     private static readonly Dictionary<CellKey, CachedCell> Cache = new();
-    private static readonly List<Group> Candidates = new(64);
-    private static readonly List<Group> Selected = new(64);
-    private static readonly List<CachedCell> Included = new(64);
+    private static readonly List<Group> Candidates = new(MaxCells);
+    private static readonly List<Group> Selected = new(MaxCells);
+    private static readonly List<CachedCell> Included = new(MaxCells);
     private static readonly List<CellKey> ToRemove = new(16);
     private static readonly Dictionary<long, MyVoxelBase> SubscribedMaps = new();
     private static readonly HashSet<long> DirtyMaps = new();

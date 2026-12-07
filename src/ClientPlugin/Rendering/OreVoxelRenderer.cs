@@ -32,6 +32,10 @@ public static class OreVoxelRenderer
     private const int TileGrid = 32;
     private const int TileCount = TileGrid * TileGrid;
 
+    // Bits of one uint each: the per-tile culling mask needs one word per 32
+    // cells, so widening the cell limit adds words instead of a new scheme.
+    private const int WordsPerTile = MaxCells / 32;
+
     private const int ConstantsSize =
         16
         + 4 * 16
@@ -40,7 +44,7 @@ public static class OreVoxelRenderer
         + 16
         + 16
         + OreVoxelScene.MaxDetectors * 16
-        + TileCount * 4 * 2
+        + TileCount * 4 * WordsPerTile
         + MaxCells * 16
         + MaxCells * 16 * 5
         + OreVoxelScene.PaletteSize * 16
@@ -59,7 +63,7 @@ public static class OreVoxelRenderer
         public Vector4 ScreenRect; // min uv, max uv of all cells on screen
         public Vector4 WaveParams; // x = source count, y = period, z = speed, w = width
         public fixed float Sources[OreVoxelScene.MaxDetectors * 4]; // absolute positions
-        public fixed uint TileMasks[TileCount * 2]; // interleaved low/high per tile
+        public fixed uint TileMasks[TileCount * WordsPerTile]; // WordsPerTile words per tile
         public fixed float Spheres[MaxCells * 4]; // camera-relative center + radius
         public fixed float Cells[MaxCells * 20];
         public fixed float Palette[OreVoxelScene.PaletteSize * 4];
@@ -428,14 +432,14 @@ public static class OreVoxelRenderer
                 continue;
 
             uint bit = 1u << (i & 31);
-            int slot = i < 32 ? 0 : 1;
+            int word = i >> 5;
 
             if (anyBehind)
             {
                 // Near-plane straddler: mark every tile, the sphere test in the
                 // shader still rejects most pixels.
                 for (int tile = 0; tile < TileCount; tile++)
-                    masks[tile * 2 + slot] |= bit;
+                    masks[tile * WordsPerTile + word] |= bit;
                 continue;
             }
 
@@ -449,7 +453,7 @@ public static class OreVoxelRenderer
                 for (int tx = tileX0; tx <= tileX1; tx++)
                 {
                     int tile = ty * TileGrid + tx;
-                    masks[tile * 2 + slot] |= bit;
+                    masks[tile * WordsPerTile + word] |= bit;
                 }
             }
         }

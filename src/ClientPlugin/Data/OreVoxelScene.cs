@@ -31,7 +31,7 @@ public readonly struct OreVoxelCell
 /// </summary>
 public sealed class OreVoxelScene
 {
-    public const int MaxCells = 64;
+    public const int MaxCells = 128;
     public const int MaxDetectors = 16;
     public const int PaletteSize = 256;
     public const int CellSizeVoxels = 32;
