@@ -60,11 +60,14 @@ public static class OreVoxelRenderer
 
     private static volatile string s_shaderPath;
     private static volatile string s_compositeShaderPath;
+    private static volatile string s_blurShaderPath;
     private static bool s_failed;
     private static bool s_shaderInitialized;
     private static bool s_compositeInitialized;
+    private static bool s_blurInitialized;
     private static MyPixelShaders.Id s_pixelShader;
     private static MyPixelShaders.Id s_compositeShader;
+    private static MyPixelShaders.Id s_blurShader;
 
     private static Texture3D s_texture;
     private static ShaderResourceView s_srv;
@@ -75,10 +78,23 @@ public static class OreVoxelRenderer
     private static Texture2D s_overlayTexture;
     private static RenderTargetView s_overlayRtv;
     private static ShaderResourceView s_overlaySrv;
+    private static Texture2D s_blurTextureA;
+    private static RenderTargetView s_blurRtvA;
+    private static ShaderResourceView s_blurSrvA;
+    private static Texture2D s_blurTextureB;
+    private static RenderTargetView s_blurRtvB;
+    private static ShaderResourceView s_blurSrvB;
     private static SamplerState s_overlaySampler;
     private static readonly RenderTargetView[] s_overlayRtvs = new RenderTargetView[1];
+    private static readonly RenderTargetView[] s_blurRtvs = new RenderTargetView[1];
     private static int s_overlayWidth;
     private static int s_overlayHeight;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct OreBlurConstants
+    {
+        public Vector4 Params; // xy = uv step
+    }
 
     public static void SetShaderPath(string path)
     {
@@ -88,6 +104,11 @@ public static class OreVoxelRenderer
     public static void SetCompositeShaderPath(string path)
     {
         s_compositeShaderPath = path;
+    }
+
+    public static void SetBlurShaderPath(string path)
+    {
+        s_blurShaderPath = path;
     }
 
     public static void OnDeviceReset()
@@ -131,7 +152,7 @@ public static class OreVoxelRenderer
         if (!ComputeScreenRect(matrices, scene, out Vector4 screenRect))
             return;
 
-        if (!EnsureShader() || !EnsureCompositeShader())
+        if (!EnsureShader() || !EnsureCompositeShader() || !EnsureBlurShader())
             return;
 
         EnsureTexture();
@@ -170,25 +191,63 @@ public static class OreVoxelRenderer
 
         MyScreenPass.DrawFullscreenQuad(rc, new MyViewport(overlayWidth, overlayHeight));
 
-        // Pass 2: premultiplied-alpha composite over the backbuffer.
+        // Pass 2: separable Gaussian blur for the bloom halo.
+        const float blurRadius = 3.0f;
+        BlurPass(rc, s_overlaySrv, s_blurRtvA, new Vector2(blurRadius / overlayWidth, 0f));
+        BlurPass(rc, s_blurSrvA, s_blurRtvB, new Vector2(0f, blurRadius / overlayHeight));
+
+        // Pass 3: distance-weighted sharp/blur composite over the backbuffer.
         rc.SetRtv(destination);
         rc.SetRasterizerState(MyRasterizerStateManager.NocullRasterizerState);
         rc.SetBlendState(MyBlendStateManager.BlendAdditive);
         rc.SetDepthStencilState(MyDepthStencilStateManager.IgnoreDepthStencil);
         rc.DeviceContext.PixelShader.SetConstantBuffer(CbSlot, null);
         rc.DeviceContext.PixelShader.SetShaderResource(0, s_overlaySrv);
+        rc.DeviceContext.PixelShader.SetShaderResource(1, s_blurSrvB);
         rc.DeviceContext.PixelShader.SetSampler(0, s_overlaySampler);
         rc.PixelShader.Set(s_compositeShader);
 
         MyScreenPass.DrawFullscreenQuad(rc);
 
         rc.DeviceContext.PixelShader.SetSampler(0, null);
+        rc.DeviceContext.PixelShader.SetShaderResource(1, null);
         rc.DeviceContext.PixelShader.SetShaderResource(0, null);
         rc.DeviceContext.PixelShader.SetConstantBuffer(CbSlot, null);
         rc.SetRtvNull();
         rc.SetDepthStencilState(null);
         rc.SetBlendState(null);
         rc.SetRasterizerState(null);
+    }
+
+    private static void BlurPass(
+        MyRenderContext rc,
+        ShaderResourceView source,
+        RenderTargetView target,
+        Vector2 step
+    )
+    {
+        s_blurRtvs[0] = target;
+        rc.SetRtvs(s_blurRtvs);
+        rc.SetRasterizerState(MyRasterizerStateManager.NocullRasterizerState);
+        rc.SetBlendState(null);
+        rc.SetDepthStencilState(MyDepthStencilStateManager.IgnoreDepthStencil);
+
+        IConstantBuffer cb = rc.GetObjectCB(16);
+        var constants = new OreBlurConstants { Params = new Vector4(step.X, step.Y, 0f, 0f) };
+        var mapping = MyMapping.MapDiscard(rc, cb);
+        mapping.WriteAndPosition(ref constants);
+        mapping.Unmap();
+
+        rc.DeviceContext.PixelShader.SetConstantBuffer(CbSlot, cb.Buffer);
+        rc.DeviceContext.PixelShader.SetShaderResource(0, source);
+        rc.DeviceContext.PixelShader.SetSampler(0, s_overlaySampler);
+        rc.PixelShader.Set(s_blurShader);
+
+        MyScreenPass.DrawFullscreenQuad(rc, new MyViewport(s_overlayWidth, s_overlayHeight));
+
+        rc.DeviceContext.PixelShader.SetShaderResource(0, null);
+        rc.DeviceContext.PixelShader.SetSampler(0, null);
+        rc.DeviceContext.PixelShader.SetConstantBuffer(CbSlot, null);
     }
 
     private static bool ComputeScreenRect(
@@ -526,6 +585,43 @@ public static class OreVoxelRenderer
         }
     }
 
+    private static bool EnsureBlurShader()
+    {
+        if (s_blurInitialized)
+            return s_blurShader != MyPixelShaders.Id.NULL;
+
+        lock (InitLock)
+        {
+            if (s_blurInitialized)
+                return s_blurShader != MyPixelShaders.Id.NULL;
+
+            string path = s_blurShaderPath;
+            if (path == null)
+            {
+                s_blurInitialized = true;
+                MyLog.Default.Error(
+                    $"{Plugin.Name}: no blur shader file, the effect will not render"
+                );
+                return false;
+            }
+
+            try
+            {
+                s_blurShader = MyPixelShaders.Create(path);
+                if (s_blurShader != MyPixelShaders.Id.NULL)
+                    MyLog.Default.WriteLine($"{Plugin.Name}: blur shader compiled from {path}");
+            }
+            catch (Exception e)
+            {
+                s_blurShader = MyPixelShaders.Id.NULL;
+                MyLog.Default.Error($"{Plugin.Name}: failed to compile {path}: {e.Message}");
+            }
+
+            s_blurInitialized = true;
+            return s_blurShader != MyPixelShaders.Id.NULL;
+        }
+    }
+
     private static void EnsureTexture()
     {
         if (s_texture != null)
@@ -585,6 +681,15 @@ public static class OreVoxelRenderer
         s_overlayTexture = new Texture2D(MyRender11.DeviceInstance, description);
         s_overlayRtv = new RenderTargetView(MyRender11.DeviceInstance, s_overlayTexture);
         s_overlaySrv = new ShaderResourceView(MyRender11.DeviceInstance, s_overlayTexture);
+
+        s_blurTextureA = new Texture2D(MyRender11.DeviceInstance, description);
+        s_blurRtvA = new RenderTargetView(MyRender11.DeviceInstance, s_blurTextureA);
+        s_blurSrvA = new ShaderResourceView(MyRender11.DeviceInstance, s_blurTextureA);
+
+        s_blurTextureB = new Texture2D(MyRender11.DeviceInstance, description);
+        s_blurRtvB = new RenderTargetView(MyRender11.DeviceInstance, s_blurTextureB);
+        s_blurSrvB = new ShaderResourceView(MyRender11.DeviceInstance, s_blurTextureB);
+
         s_overlayWidth = width;
         s_overlayHeight = height;
 
@@ -656,6 +761,21 @@ public static class OreVoxelRenderer
         s_overlayRtv = null;
         s_overlayTexture?.Dispose();
         s_overlayTexture = null;
+
+        s_blurSrvA?.Dispose();
+        s_blurSrvA = null;
+        s_blurRtvA?.Dispose();
+        s_blurRtvA = null;
+        s_blurTextureA?.Dispose();
+        s_blurTextureA = null;
+
+        s_blurSrvB?.Dispose();
+        s_blurSrvB = null;
+        s_blurRtvB?.Dispose();
+        s_blurRtvB = null;
+        s_blurTextureB?.Dispose();
+        s_blurTextureB = null;
+
         s_overlayWidth = 0;
         s_overlayHeight = 0;
     }

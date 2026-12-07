@@ -89,12 +89,14 @@ bool TraceCell(
     out float hitT,
     out uint hitMaterial,
     out int3 hitVoxel,
-    out int3 hitNormal)
+    out int3 hitNormal,
+    out float hitThickness)
 {
     hitT = 0.0;
     hitMaterial = 0;
     hitVoxel = int3(0, 0, 0);
     hitNormal = int3(0, 0, 0);
+    hitThickness = 0.0;
 
     float tEnter;
     float tExit;
@@ -136,18 +138,38 @@ bool TraceCell(
 
     // unrolled dynamically by the driver
     bool found = false;
+    bool measuring = false;
+    int solidSteps = 0;
     for (int i = 0; i < MaxSteps; i++)
     {
         uint value = Voxels.Load(int4(voxel.x, voxel.y, layer + voxel.z, 0));
-        if (value != 0)
+
+        if (!found)
         {
-            hitT = t;
-            hitMaterial = value - 1;
-            hitVoxel = voxel;
-            hitNormal = normal;
-            found = true;
-            break;
+            if (value != 0)
+            {
+                hitT = t;
+                hitMaterial = value - 1;
+                hitVoxel = voxel;
+                hitNormal = normal;
+                found = true;
+                measuring = true;
+                solidSteps = 1;
+            }
         }
+        else if (measuring)
+        {
+            if (value != 0)
+                solidSteps++;
+            else
+                measuring = false;
+        }
+
+        // Stop once the ore thickness along this ray is known.
+        if (found && !measuring)
+            break;
+        if (solidSteps >= 12)
+            break;
 
         if (tMax.x < tMax.y && tMax.x < tMax.z)
         {
@@ -178,6 +200,7 @@ bool TraceCell(
             break;
     }
 
+    hitThickness = (float)solidSteps;
     return found;
 }
 
@@ -189,6 +212,7 @@ struct HitState
     int3 normal;
     int3 voxel;
     int cell;
+    float thickness;
 };
 
 void ConsiderCell(int index, float3 direction, inout HitState hit)
@@ -219,6 +243,7 @@ void ConsiderCell(int index, float3 direction, inout HitState hit)
     uint cellMaterial;
     int3 cellVoxel;
     int3 cellNormal;
+    float cellThickness;
     if (TraceCell(
             index,
             localOrigin,
@@ -227,7 +252,8 @@ void ConsiderCell(int index, float3 direction, inout HitState hit)
             t,
             cellMaterial,
             cellVoxel,
-            cellNormal))
+            cellNormal,
+            cellThickness))
     {
         hit.nearest = t;
         hit.material = cellMaterial;
@@ -235,7 +261,41 @@ void ConsiderCell(int index, float3 direction, inout HitState hit)
         hit.normal = cellNormal;
         hit.voxel = cellVoxel;
         hit.cell = index;
+        hit.thickness = cellThickness;
     }
+}
+
+float HashPosition(float3 p)
+{
+    uint h =
+        asuint(p.x) * 73856093u ^
+        asuint(p.y) * 19349663u ^
+        asuint(p.z) * 83492791u;
+    return Hash(h);
+}
+
+float ValueNoise(float3 p)
+{
+    float3 cell = floor(p);
+    float3 f = frac(p);
+    f = f * f * (3.0 - 2.0 * f);
+
+    float n000 = HashPosition(cell + float3(0.0, 0.0, 0.0));
+    float n100 = HashPosition(cell + float3(1.0, 0.0, 0.0));
+    float n010 = HashPosition(cell + float3(0.0, 1.0, 0.0));
+    float n110 = HashPosition(cell + float3(1.0, 1.0, 0.0));
+    float n001 = HashPosition(cell + float3(0.0, 0.0, 1.0));
+    float n101 = HashPosition(cell + float3(1.0, 0.0, 1.0));
+    float n011 = HashPosition(cell + float3(0.0, 1.0, 1.0));
+    float n111 = HashPosition(cell + float3(1.0, 1.0, 1.0));
+
+    float nx00 = lerp(n000, n100, f.x);
+    float nx10 = lerp(n010, n110, f.x);
+    float nx01 = lerp(n001, n101, f.x);
+    float nx11 = lerp(n011, n111, f.x);
+    float nxy0 = lerp(nx00, nx10, f.y);
+    float nxy1 = lerp(nx01, nx11, f.y);
+    return lerp(nxy0, nxy1, f.z);
 }
 
 float4 __pixel_shader(PostprocessVertex input) : SV_Target0
@@ -274,6 +334,7 @@ float4 __pixel_shader(PostprocessVertex input) : SV_Target0
     hit.normal = int3(0, 0, 0);
     hit.voxel = int3(0, 0, 0);
     hit.cell = -1;
+    hit.thickness = 0.0;
 
     uint bits = low;
     while (bits != 0)
@@ -326,40 +387,33 @@ float4 __pixel_shader(PostprocessVertex input) : SV_Target0
     float edge = smoothstep(0.0, 0.04, min(min(edgeX, edgeY), edgeZ));
     float edgeShade = lerp(0.7, 1.0, edge);
 
-    // Ore-block texture: a stable 4x4 speckle pattern on the hit face, like
-    // ore blocks in the reference. At long range it fades to the average tone
-    // to avoid shimmering.
-    uint faceIndex = hitNormal.x != 0
-        ? (hitNormal.x > 0 ? 1u : 0u)
-        : (hitNormal.y != 0 ? (hitNormal.y > 0 ? 3u : 2u) : (hitNormal.z > 0 ? 5u : 4u));
+    // World-space point of the hit, used for the 3D grain.
+    float3 hitWorld = cell.Origin.xyz
+        + cell.BasisX.xyz * hitLocal.x
+        + cell.BasisY.xyz * hitLocal.y
+        + cell.BasisZ.xyz * hitLocal.z;
 
-    float2 faceUv = hitNormal.x != 0
-        ? fraction.yz
-        : (hitNormal.y != 0 ? fraction.xz : fraction.xy);
-    uint2 texel = (uint2)floor(faceUv * 4.0);
-    uint speckleHash = seed
-        ^ (faceIndex * 2246822519u)
-        ^ (texel.x * 3266489917u)
-        ^ (texel.y * 668265263u);
-    float speckle = Hash(speckleHash);
-    float detail = saturate(1.0 - hit.nearest / 120.0);
-    float pattern = lerp(0.55, step(0.4, speckle), detail);
+    float grain = ValueNoise(hitWorld * 0.32 + float3(11.0, 3.0, 7.0));
+    float grainFine = ValueNoise(hitWorld * 1.15 + float3(5.0, 9.0, 2.0));
+    float grainValue = saturate(0.6 * grain + 0.4 * grainFine);
+
+    float thickness = saturate(hit.thickness / 8.0);
+    float fade = saturate(1.0 - hit.nearest / 260.0);
+    float fadeSmooth = fade * fade;
 
     float3 srgb = Palette[material].rgb;
     float3 base = pow(max(srgb, 0.0), 2.2);
 
-    // Mute the palette a little so the overlay sits closer to the game's
-    // desaturated look instead of reading as pure neon.
-    // Keep the palette saturated for the neon look; only a touch of luma
-    // mixing keeps it from reading as flat primary colors.
+    // Far ore loses saturation and brightness; near ore stays vivid.
     float luma = dot(base, float3(0.2126, 0.7152, 0.0722));
-    base = lerp(base, luma.xxx, 0.05);
+    base = lerp(luma.xxx, base, lerp(0.35, 1.0, fade));
 
-    float3 tone = lerp(base * 0.3, base * 1.5, pattern);
+    float3 tone = base * (0.45 + 0.9 * grainValue) * (0.55 + 0.75 * thickness);
+    tone *= lerp(0.3, 1.0, fadeSmooth);
     float3 color = tone * shade * variation * edgeShade;
 
-    // Premultiplied alpha: the overlay is rendered at reduced resolution and
-    // then resampled over the backbuffer.
-    float alpha = Params.w;
-    return float4(color * alpha, alpha);
+    // Alpha carries the normalized hit distance: the composite uses it to
+    // blend between the sharp and blurred overlay.
+    float distanceFactor = saturate(hit.nearest / 300.0);
+    return float4(color, distanceFactor);
 }

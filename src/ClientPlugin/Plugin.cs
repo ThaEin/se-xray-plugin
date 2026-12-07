@@ -110,6 +110,19 @@ public class Plugin : IPlugin, IHandleInputPlugin
                     $"{Name}: composite shader not found in asset folder: {compositePath}"
                 );
             }
+
+            var blurPath = Path.Combine(folder, "OreVoxelBlur.hlsl");
+            if (File.Exists(blurPath))
+            {
+                Rendering.OreVoxelRenderer.SetBlurShaderPath(blurPath);
+                MyLog.Default.WriteLine($"{Name}: blur shader found at {blurPath}");
+            }
+            else
+            {
+                MyLog.Default.Warning(
+                    $"{Name}: blur shader not found in asset folder: {blurPath}"
+                );
+            }
         }
         catch (Exception e)
         {
