@@ -1,4 +1,5 @@
 using System;
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using SeXray.Data;
 using SeXray.Input;
@@ -57,6 +58,7 @@ public static class OreVoxelRenderer
     }
 
     private static readonly object InitLock = new();
+    private static readonly Stopwatch Clock = Stopwatch.StartNew();
 
     private static volatile string s_shaderPath;
     private static volatile string s_compositeShaderPath;
@@ -451,7 +453,7 @@ public static class OreVoxelRenderer
             Params = new Vector4(
                 scene.Cells.Length,
                 scene.Version,
-                (float)MyCommon.FrameTime.Seconds,
+                (float)Clock.Elapsed.TotalSeconds,
                 0.85f
             ),
             ScreenRect = screenRect,

@@ -435,14 +435,14 @@ float4 __pixel_shader(PostprocessVertex input) : SV_Target0
     // can build on the same time uniform.
     float time = Params.z;
     float flowA = sin(
-        time * 0.55 + dot(hitWorld, float3(0.07, 0.045, 0.06)) + grainValue * 6.28318
+        time * 0.9 + dot(hitWorld, float3(0.07, 0.045, 0.06)) + grainValue * 6.28318
     );
     float flowB = sin(
-        time * 0.33 - dot(hitWorld, float3(0.05, 0.08, 0.04)) + 1.7
+        time * 0.6 - dot(hitWorld, float3(0.05, 0.08, 0.04)) + 1.7
     );
-    hueShift += 0.02 * flowA;
-    satScale *= 1.0 + 0.05 * flowB;
-    valScale *= 1.0 + 0.04 * flowA;
+    hueShift += 0.05 * flowA;
+    satScale *= 1.0 + 0.15 * flowB;
+    valScale *= 1.0 + 0.12 * flowA;
 
     float3 hsv = RgbToHsv(base);
     hsv.x = frac(hsv.x + hueShift + 1.0);
