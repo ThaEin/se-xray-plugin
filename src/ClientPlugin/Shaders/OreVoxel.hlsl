@@ -461,18 +461,18 @@ float4 __pixel_shader(PostprocessVertex input) : SV_Target0
     float luma = dot(base, float3(0.2126, 0.7152, 0.0722));
     base = lerp(luma.xxx, base, lerp(0.35, 1.0, fade));
 
-    // Scanner wave: the ore rests at 70% brightness; a ring travelling out
-    // from every active detector restores it, fading as the wave expands.
+    // Scanner wave: the ore rests at 35% brightness; a wave travelling out
+    // from every active detector restores it. The leading edge is softened
+    // over a few metres and the tail fades to exactly zero over `trail`
+    // metres, so the wrap to the next pulse leaves no visible pop.
     float sourceCount = WaveParams.x;
     float period = max(WaveParams.y, 0.5);
     float speed = WaveParams.z;
     float trail = max(WaveParams.w, 1.0);
     float phase = fmod(time, period);
     float radius = phase * speed;
+    float frontSoftness = 16.0;
 
-    // Sharp leading edge, long exponential tail behind it: ore lights up as
-    // the front passes and fades back to its resting brightness over `trail`
-    // metres of wave travel.
     float wave = 0.0;
     if (sourceCount > 0.5)
     {
@@ -480,15 +480,17 @@ float4 __pixel_shader(PostprocessVertex input) : SV_Target0
         for (int i = 0; i < count; i++)
         {
             float behind = radius - distance(absoluteWorld, Sources[i].xyz);
-            if (behind > 0.0)
-                wave = max(wave, exp(-behind / trail));
+            float front = smoothstep(-frontSoftness, frontSoftness, behind);
+            float tail = 1.0 - smoothstep(0.0, trail, behind);
+            wave = max(wave, front * tail);
         }
     }
     else
     {
         float behind = radius - distance(absoluteWorld, CameraPosition.xyz);
-        if (behind > 0.0)
-            wave = exp(-behind / trail);
+        float front = smoothstep(-frontSoftness, frontSoftness, behind);
+        float tail = 1.0 - smoothstep(0.0, trail, behind);
+        wave = front * tail;
     }
 
     float3 tone = base * (0.45 + 0.9 * grainValue) * (0.55 + 0.75 * thickness);
