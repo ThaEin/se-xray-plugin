@@ -42,7 +42,8 @@ public static class OreVoxelRenderer
         + TileCount * 4 * 2
         + MaxCells * 16
         + MaxCells * 16 * 5
-        + OreVoxelScene.PaletteSize * 16;
+        + OreVoxelScene.PaletteSize * 16
+        + 16;
 
     [StructLayout(LayoutKind.Sequential)]
     private unsafe struct OreVoxelConstants
@@ -61,6 +62,7 @@ public static class OreVoxelRenderer
         public fixed float Spheres[MaxCells * 4]; // camera-relative center + radius
         public fixed float Cells[MaxCells * 20];
         public fixed float Palette[OreVoxelScene.PaletteSize * 4];
+        public Vector4 MaskSize; // x,y = stencil size, z = 1 when the mask is active
     }
 
     private static readonly object InitLock = new();
@@ -82,6 +84,7 @@ public static class OreVoxelRenderer
     private static byte[] s_uploadBuffer;
     private static int s_uploadedVersion = -1;
     private static bool s_loggedFirstDraw;
+    private static bool s_loggedMask;
 
     private static Texture2D s_overlayTexture;
     private static RenderTargetView s_overlayRtv;
@@ -102,6 +105,13 @@ public static class OreVoxelRenderer
     private struct OreBlurConstants
     {
         public Vector4 Params; // xy = uv step
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct OreCompositeConstants
+    {
+        public Vector4 TexelAndMaskSize; // xy = 1 / overlay size, zw = stencil size
+        public Vector4 MaskFlags; // x = 1 when stencil masking is active
     }
 
     public static void SetShaderPath(string path)
@@ -170,7 +180,8 @@ public static class OreVoxelRenderer
         int overlayHeight = Math.Max(1, destination.Size.Y / 2);
         EnsureOverlay(overlayWidth, overlayHeight);
 
-        var constants = BuildConstants(matrices, scene, screenRect);
+        bool maskEnabled = TryGetStencilMask(out ShaderResourceView maskSrv, out Vector2 maskSize);
+        var constants = BuildConstants(matrices, scene, screenRect, maskSize, maskEnabled);
 
         IConstantBuffer cb = rc.GetObjectCB(ConstantsSize);
         var mapping = MyMapping.MapDiscard(rc, cb);
@@ -185,6 +196,7 @@ public static class OreVoxelRenderer
         rc.SetDepthStencilState(MyDepthStencilStateManager.IgnoreDepthStencil);
         rc.DeviceContext.PixelShader.SetConstantBuffer(CbSlot, cb.Buffer);
         rc.DeviceContext.PixelShader.SetShaderResource(0, s_srv);
+        rc.DeviceContext.PixelShader.SetShaderResource(1, maskEnabled ? maskSrv : null);
         rc.PixelShader.Set(s_pixelShader);
 
         if (!s_loggedFirstDraw)
@@ -210,10 +222,16 @@ public static class OreVoxelRenderer
         rc.SetBlendState(MyBlendStateManager.BlendAdditive);
         rc.SetDepthStencilState(MyDepthStencilStateManager.IgnoreDepthStencil);
 
-        IConstantBuffer compositeCb = rc.GetObjectCB(16);
-        var compositeConstants = new OreBlurConstants
+        IConstantBuffer compositeCb = rc.GetObjectCB(32);
+        var compositeConstants = new OreCompositeConstants
         {
-            Params = new Vector4(1f / overlayWidth, 1f / overlayHeight, 0f, 0f),
+            TexelAndMaskSize = new Vector4(
+                1f / overlayWidth,
+                1f / overlayHeight,
+                maskSize.X,
+                maskSize.Y
+            ),
+            MaskFlags = new Vector4(maskEnabled ? 1f : 0f, 0f, 0f, 0f),
         };
         var compositeMapping = MyMapping.MapDiscard(rc, compositeCb);
         compositeMapping.WriteAndPosition(ref compositeConstants);
@@ -222,12 +240,14 @@ public static class OreVoxelRenderer
         rc.DeviceContext.PixelShader.SetConstantBuffer(CbSlot, compositeCb.Buffer);
         rc.DeviceContext.PixelShader.SetShaderResource(0, s_overlaySrv);
         rc.DeviceContext.PixelShader.SetShaderResource(1, s_blurSrvB);
+        rc.DeviceContext.PixelShader.SetShaderResource(2, maskEnabled ? maskSrv : null);
         rc.DeviceContext.PixelShader.SetSampler(0, s_overlaySampler);
         rc.PixelShader.Set(s_compositeShader);
 
         MyScreenPass.DrawFullscreenQuad(rc);
 
         rc.DeviceContext.PixelShader.SetSampler(0, null);
+        rc.DeviceContext.PixelShader.SetShaderResource(2, null);
         rc.DeviceContext.PixelShader.SetShaderResource(1, null);
         rc.DeviceContext.PixelShader.SetShaderResource(0, null);
         rc.DeviceContext.PixelShader.SetConstantBuffer(CbSlot, null);
@@ -434,10 +454,54 @@ public static class OreVoxelRenderer
         }
     }
 
+    /// <summary>
+    /// The stencil of the main depth buffer contains bit 5 on every pixel whose
+    /// closest opaque surface is voxel terrain. It is read directly as an SRV;
+    /// no resolve or copy is needed because the game never uses MSAA here.
+    /// </summary>
+    private static bool TryGetStencilMask(
+        out ShaderResourceView maskSrv,
+        out Vector2 maskSize
+    )
+    {
+        maskSrv = null;
+        maskSize = default;
+
+        if (!TerrainStencil.Supported || !TerrainStencil.MarkingApplied)
+            return false;
+
+        IDepthStencil depthStencil = MyGBuffer.Main?.ResolvedDepthStencil;
+        if (depthStencil == null)
+            return false;
+
+        ISrvBindable stencil = depthStencil.SrvStencil;
+        if (stencil?.Srv == null)
+            return false;
+
+        Vector2I size = stencil.Size;
+        if (size.X <= 0 || size.Y <= 0)
+            return false;
+
+        maskSrv = stencil.Srv;
+        maskSize = new Vector2(size.X, size.Y);
+
+        if (!s_loggedMask)
+        {
+            s_loggedMask = true;
+            MyLog.Default.WriteLine(
+                $"{Plugin.Name}: terrain stencil mask active at {size.X}x{size.Y}"
+            );
+        }
+
+        return true;
+    }
+
     private static unsafe OreVoxelConstants BuildConstants(
         MyEnvironmentMatrices matrices,
         OreVoxelScene scene,
-        Vector4 screenRect
+        Vector4 screenRect,
+        Vector2 maskSize,
+        bool maskEnabled
     )
     {
         Matrix proj = matrices.Projection;
@@ -465,6 +529,13 @@ public static class OreVoxelRenderer
             CameraPosition = new Vector4((float)camera.X, (float)camera.Y, (float)camera.Z, 0f),
             ScreenRect = screenRect,
         };
+
+        constants.MaskSize = new Vector4(
+            maskSize.X,
+            maskSize.Y,
+            maskEnabled ? 1f : 0f,
+            0f
+        );
 
         float* sources = constants.Sources;
         Vector3D[] detectors = scene.Detectors;

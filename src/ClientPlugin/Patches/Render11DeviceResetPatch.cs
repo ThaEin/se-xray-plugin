@@ -14,5 +14,6 @@ public static class Render11DeviceResetPatch
     public static void Postfix()
     {
         OreVoxelRenderer.OnDeviceReset();
+        TerrainStencil.OnDeviceReset();
     }
 }

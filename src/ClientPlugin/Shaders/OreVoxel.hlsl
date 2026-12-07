@@ -36,9 +36,13 @@ cbuffer OreVoxelConstants : register(b8)
     float4   Spheres[64]; // xyz = camera-relative cell center, w = bounding radius
     OreCell  Cells[64];
     float4   Palette[256];
+    float4   MaskSize;   // xy = stencil size, z = 1 when the terrain mask is active
 };
 
 Texture3D<uint> Voxels : register(t0);
+// Stencil of the main depth buffer. Bit 5 is set where the first visible
+// opaque surface is voxel terrain and cleared by every other opaque draw.
+Texture2D<uint2> StencilMask : register(t1);
 
 static const int CellSize = 32;
 static const int MaxSteps = 64;
@@ -342,6 +346,20 @@ float4 __pixel_shader(PostprocessVertex input) : SV_Target0
     if ((low | high) == 0)
     {
         return float4(0, 0, 0, 0);
+    }
+
+    // X-ray only through the ground: skip pixels whose first visible surface
+    // is not voxel terrain (grids, tools, foliage, sky). Keeping this before
+    // the ray march also saves the trace on most of the screen.
+    if (MaskSize.z > 0.5)
+    {
+        uint2 maskSize = (uint2)MaskSize.xy;
+        uint2 maskCoord = min((uint2)(input.uv * MaskSize.xy), maskSize - 1);
+        uint terrainStencil = StencilMask.Load(int3(maskCoord, 0)).g;
+        if ((terrainStencil & 0x20u) == 0u)
+        {
+            return float4(0, 0, 0, 0);
+        }
     }
 
     float3 ray = ComputeRay(input.uv);
