@@ -177,23 +177,24 @@ public static class OreVoxelRenderer
                 float y = (corner & 2) != 0 ? CellSize : 0f;
                 float z = (corner & 4) != 0 ? CellSize : 0f;
 
-                Vector3 world = (Vector3)(
+                // Vector3D.Transform applies the perspective divide and returns
+                // NDC, exactly like the game's own debug projection code.
+                Vector3D world =
                     cell.WorldOrigin
-                    + cell.BasisX * x
-                    + cell.BasisY * y
-                    + cell.BasisZ * z
-                );
+                    + (Vector3D)cell.BasisX * x
+                    + (Vector3D)cell.BasisY * y
+                    + (Vector3D)cell.BasisZ * z;
 
-                Vector4 clip = Vector4.Transform(new Vector4(world, 1f), viewProjection);
-                if (clip.W <= 1e-4f)
+                Vector3D ndc = Vector3D.Transform(world, viewProjection);
+                if (ndc.Z <= 0.0 || ndc.Z >= 1.0)
                 {
                     cellBehind = true;
                     continue;
                 }
 
                 cellFront = true;
-                float u = 0.5f + 0.5f * clip.X / clip.W;
-                float v = 0.5f - 0.5f * clip.Y / clip.W;
+                float u = (float)(ndc.X * 0.5 + 0.5);
+                float v = (float)(ndc.Y * -0.5 + 0.5);
                 minU = Math.Min(minU, u);
                 minV = Math.Min(minV, v);
                 maxU = Math.Max(maxU, u);
