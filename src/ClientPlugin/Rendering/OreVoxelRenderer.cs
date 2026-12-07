@@ -36,6 +36,7 @@ public static class OreVoxelRenderer
         + 4 * 16
         + 16
         + 16
+        + 16
         + TileCount * 4 * 2
         + MaxCells * 16
         + MaxCells * 16 * 5
@@ -50,6 +51,7 @@ public static class OreVoxelRenderer
         public Vector4 InvView2;
         public Vector4 InvView3;
         public Vector4 Params; // x = cell count, y = version, z = time, w = alpha
+        public Vector4 CameraPosition; // absolute position for world-locked effects
         public Vector4 ScreenRect; // min uv, max uv of all cells on screen
         public fixed uint TileMasks[TileCount * 2]; // interleaved low/high per tile
         public fixed float Spheres[MaxCells * 4]; // camera-relative center + radius
@@ -456,6 +458,7 @@ public static class OreVoxelRenderer
                 (float)Clock.Elapsed.TotalSeconds,
                 0.85f
             ),
+            CameraPosition = new Vector4((float)camera.X, (float)camera.Y, (float)camera.Z, 0f),
             ScreenRect = screenRect,
         };
 

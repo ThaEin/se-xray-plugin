@@ -25,6 +25,7 @@ cbuffer OreVoxelConstants : register(b8)
     float4   ProjParams;
     float4x4 InvView;    // transposed the same way as the game matrices
     float4   Params;     // x = cell count, y = version, z = time, w = alpha
+    float4   CameraPosition; // absolute camera position for world-locked effects
     float4   ScreenRect; // min uv, max uv covered by the detector cells
     // Two screen tiles per element: (cells 0..31 of tile 0, cells 32..63 of
     // tile 0, cells 0..31 of tile 1, cells 32..63 of tile 1). uint4 elements
@@ -414,8 +415,12 @@ float4 __pixel_shader(PostprocessVertex input) : SV_Target0
         + cell.BasisY.xyz * hitLocal.y
         + cell.BasisZ.xyz * hitLocal.z;
 
-    float grain = ValueNoise(hitWorld * 0.32 + float3(11.0, 3.0, 7.0));
-    float grainFine = ValueNoise(hitWorld * 1.15 + float3(5.0, 9.0, 2.0));
+    // The cell origin is camera-relative; add the camera back so the noise
+    // pattern stays anchored to the ore instead of following the player.
+    float3 absoluteWorld = hitWorld + CameraPosition.xyz;
+
+    float grain = ValueNoise(absoluteWorld * 0.32 + float3(11.0, 3.0, 7.0));
+    float grainFine = ValueNoise(absoluteWorld * 1.15 + float3(5.0, 9.0, 2.0));
     float grainValue = saturate(0.6 * grain + 0.4 * grainFine);
 
     float thickness = saturate(hit.thickness / 8.0);
@@ -427,22 +432,22 @@ float4 __pixel_shader(PostprocessVertex input) : SV_Target0
 
     // Low-frequency hue/saturation variation: neighbouring voxels drift
     // smoothly between tones instead of every cube being identical.
-    float hueShift = (ValueNoise(hitWorld * 0.075 + float3(3.1, 7.7, 1.3)) - 0.5) * 0.12;
-    float satScale = 0.75 + 0.5 * ValueNoise(hitWorld * 0.11 + float3(9.2, 1.4, 5.6));
-    float valScale = 0.8 + 0.4 * ValueNoise(hitWorld * 0.06 + float3(2.5, 8.1, 4.9));
+    float hueShift = (ValueNoise(absoluteWorld * 0.075 + float3(3.1, 7.7, 1.3)) - 0.5) * 0.12;
+    float satScale = 0.75 + 0.5 * ValueNoise(absoluteWorld * 0.11 + float3(9.2, 1.4, 5.6));
+    float valScale = 0.8 + 0.4 * ValueNoise(absoluteWorld * 0.06 + float3(2.5, 8.1, 4.9));
 
     // Very light temporal iridescence. The scanner-wave effect planned later
     // can build on the same time uniform.
     float time = Params.z;
     float flowA = sin(
-        time * 0.9 + dot(hitWorld, float3(0.07, 0.045, 0.06)) + grainValue * 6.28318
+        time * 0.9 + dot(absoluteWorld, float3(0.07, 0.045, 0.06)) + grainValue * 6.28318
     );
     float flowB = sin(
-        time * 0.6 - dot(hitWorld, float3(0.05, 0.08, 0.04)) + 1.7
+        time * 0.6 - dot(absoluteWorld, float3(0.05, 0.08, 0.04)) + 1.7
     );
-    hueShift += 0.05 * flowA;
-    satScale *= 1.0 + 0.15 * flowB;
-    valScale *= 1.0 + 0.12 * flowA;
+    hueShift += 0.025 * flowA;
+    satScale *= 1.0 + 0.075 * flowB;
+    valScale *= 1.0 + 0.06 * flowA;
 
     float3 hsv = RgbToHsv(base);
     hsv.x = frac(hsv.x + hueShift + 1.0);
