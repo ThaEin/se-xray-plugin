@@ -187,18 +187,11 @@ float4 __pixel_shader(PostprocessVertex input) : SV_Target0
     int3 hitNormal = int3(0, 0, 0);
     int3 hitVoxel = int3(0, 0, 0);
     int hitCell = -1;
-    float hitFade = 1.0;
 
     // unrolled dynamically by the driver
     for (int i = 0; i < count; i++)
     {
         OreCell cell = Cells[i];
-
-        // Origin.w carries the distance fade set by the publisher; cells at the
-        // edge of the selected set fade out instead of popping.
-        float cellFade = cell.Origin.w;
-        if (cellFade <= 0.02)
-            continue;
 
         float3 basisX = cell.BasisX.xyz;
         float3 basisY = cell.BasisY.xyz;
@@ -239,7 +232,6 @@ float4 __pixel_shader(PostprocessVertex input) : SV_Target0
             hitNormal = cellNormal;
             hitVoxel = cellVoxel;
             hitCell = i;
-            hitFade = cellFade;
         }
     }
 
@@ -276,5 +268,5 @@ float4 __pixel_shader(PostprocessVertex input) : SV_Target0
     float3 srgb = Palette[material].rgb;
     float3 color = pow(max(srgb, 0.0), 2.2) * shade * variation * edgeShade;
 
-    return float4(color, Params.w * hitFade);
+    return float4(color, Params.w);
 }

@@ -43,7 +43,6 @@ public static class OreVoxelPublisher
     private static CachedCell[] s_lastSequence = Array.Empty<CachedCell>();
     private static byte[] s_lastVoxels = Array.Empty<byte>();
     private static int s_version;
-    private static double s_cutoffSq = double.MaxValue;
     private static long s_lastUpdateMs = -1000;
     private static string s_lastLog;
 
@@ -183,11 +182,6 @@ public static class OreVoxelPublisher
         for (int i = 0; i < count; i++)
             Selected.Add(Candidates[i]);
 
-        // Cells beyond the 64 nearest fade out near the selection boundary, so
-        // entering or leaving the cap is not a visible pop.
-        s_cutoffSq =
-            Candidates.Count > MaxCells ? Candidates[MaxCells - 1].DistanceSq : double.MaxValue;
-
         // Stable order across frames: voxel grids are rebuilt only when this
         // sequence of cached cells changes, not when the player moves.
         Selected.Sort(static (a, b) => a.Key.CompareTo(b.Key));
@@ -314,25 +308,8 @@ public static class OreVoxelPublisher
         }
 
         var cells = new OreVoxelCell[Included.Count];
-        var fades = new float[Included.Count];
-        bool fadeEnabled = s_cutoffSq != double.MaxValue && s_cutoffSq > 1.0;
-        double cutoff = fadeEnabled ? Math.Sqrt(s_cutoffSq) : 0.0;
-        double fadeStart = cutoff * 0.7;
-
         for (int i = 0; i < Included.Count; i++)
-        {
             OreVoxelExtractor.GetCellView(Included[i].Map, Included[i].Key.Cell, out cells[i]);
-
-            float fade = 1f;
-            if (fadeEnabled && Groups.TryGetValue(Included[i].Key, out var group))
-            {
-                double distance = Math.Sqrt(group.DistanceSq);
-                if (distance > fadeStart)
-                    fade = (float)Math.Max(0.0, (cutoff - distance) / (cutoff - fadeStart));
-            }
-
-            fades[i] = fade;
-        }
 
         bool sameSequence = SameSequence(Included);
         byte[] voxels;
@@ -348,7 +325,7 @@ public static class OreVoxelPublisher
             s_version++;
         }
 
-        s_scene = new OreVoxelScene(cells, voxels, fades, s_palette, s_version, totalVoxels);
+        s_scene = new OreVoxelScene(cells, voxels, s_palette, s_version, totalVoxels);
 
         string summary = $"voxel scene {cells.Length} cells, {totalVoxels} voxels";
         if (summary != s_lastLog)

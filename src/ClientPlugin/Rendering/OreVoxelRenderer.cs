@@ -174,7 +174,7 @@ public static class OreVoxelRenderer
             p[0] = origin.X;
             p[1] = origin.Y;
             p[2] = origin.Z;
-            p[3] = scene.CellFade[i];
+            p[3] = 0f;
             p[4] = cell.BasisX.X;
             p[5] = cell.BasisX.Y;
             p[6] = cell.BasisX.Z;
