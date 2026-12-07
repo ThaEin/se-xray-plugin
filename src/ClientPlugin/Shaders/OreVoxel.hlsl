@@ -20,9 +20,11 @@ struct OreCell
     float4 LocalOrigin; // xyz = ray origin already transformed into cell-local voxels
 };
 
-#define MaxCells 128
+#define MaxCells 256
 #define TileCount 1024
 #define CellsPerWord 32
+// One uint4 holds four mask words, and each word covers 32 cells.
+#define MaskGroups 2
 
 cbuffer OreVoxelConstants : register(b8)
 {
@@ -33,10 +35,10 @@ cbuffer OreVoxelConstants : register(b8)
     float4   ScreenRect; // min uv, max uv covered by the detector cells
     float4   WaveParams; // x = source count, y = period, z = speed, w = width
     float4   Sources[16]; // absolute detector positions
-    // One element per 32x32 screen tile, four words per tile (one bit per
-    // cell). uint4 elements keep the constant-buffer packing at 16 bytes and
-    // match the C# layout.
-    uint4    TileMasks[TileCount];
+    // MaskGroups uint4 elements per 32x32 screen tile, i.e. eight words or one
+    // bit per cell. uint4 elements keep the constant-buffer packing at 16
+    // bytes and match the C# layout.
+    uint4    TileMasks[TileCount * MaskGroups];
     float4   Spheres[MaxCells]; // xyz = camera-relative center, w = bounding radius
     OreCell  Cells[MaxCells];
     float4   Palette[256];
@@ -293,6 +295,15 @@ void ConsiderWord(uint bits, int baseIndex, float3 direction, inout HitState hit
     }
 }
 
+// Walk the four words packed into one mask element.
+void ConsiderGroup(uint4 group, int baseIndex, float3 direction, inout HitState hit)
+{
+    ConsiderWord(group.x, baseIndex, direction, hit);
+    ConsiderWord(group.y, baseIndex + CellsPerWord, direction, hit);
+    ConsiderWord(group.z, baseIndex + 2 * CellsPerWord, direction, hit);
+    ConsiderWord(group.w, baseIndex + 3 * CellsPerWord, direction, hit);
+}
+
 float HashPosition(float3 p)
 {
     uint h =
@@ -350,9 +361,12 @@ float4 __pixel_shader(PostprocessVertex input) : SV_Target0
     // most of the screen costs two constant-buffer reads.
     int2 tile = clamp((int2)(input.uv * 32.0), int2(0, 0), int2(31, 31));
     int tileIndex = tile.y * 32 + tile.x;
-    uint4 group = TileMasks[tileIndex];
+    int maskBase = tileIndex * MaskGroups;
+    uint4 group0 = TileMasks[maskBase];
+    uint4 group1 = TileMasks[maskBase + 1];
 
-    if ((group.x | group.y | group.z | group.w) == 0)
+    if ((group0.x | group0.y | group0.z | group0.w |
+         group1.x | group1.y | group1.z | group1.w) == 0)
     {
         return float4(0, 0, 0, 0);
     }
@@ -383,10 +397,8 @@ float4 __pixel_shader(PostprocessVertex input) : SV_Target0
     hit.cell = -1;
     hit.thickness = 0.0;
 
-    ConsiderWord(group.x, 0, direction, hit);
-    ConsiderWord(group.y, CellsPerWord, direction, hit);
-    ConsiderWord(group.z, 2 * CellsPerWord, direction, hit);
-    ConsiderWord(group.w, 3 * CellsPerWord, direction, hit);
+    ConsiderGroup(group0, 0, direction, hit);
+    ConsiderGroup(group1, 4 * CellsPerWord, direction, hit);
 
     if (hit.cell < 0)
     {
