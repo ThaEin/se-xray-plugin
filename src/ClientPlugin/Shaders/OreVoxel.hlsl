@@ -26,6 +26,8 @@ cbuffer OreVoxelConstants : register(b8)
     float4x4 InvView;    // transposed the same way as the game matrices
     float4   Params;     // x = cell count, y = version, z = time, w = alpha
     float4   ScreenRect; // min uv, max uv covered by the detector cells
+    uint     TileMaskLow[1024];  // per 32x32 screen tile: cells 0..31
+    uint     TileMaskHigh[1024]; // per 32x32 screen tile: cells 32..63
     float4   Spheres[64]; // xyz = camera-relative cell center, w = bounding radius
     OreCell  Cells[64];
     float4   Palette[256];
@@ -177,12 +179,68 @@ bool TraceCell(
     return found;
 }
 
+struct HitState
+{
+    float nearest;
+    uint material;
+    float3 local;
+    int3 normal;
+    int3 voxel;
+    int cell;
+};
+
+void ConsiderCell(int index, float3 direction, inout HitState hit)
+{
+    // The tile mask is conservative, so keep the sphere test for cells that
+    // were marked across whole blocks of screen (near-plane straddlers).
+    float4 sphere = Spheres[index];
+    float along = dot(sphere.xyz, direction);
+    float distance2 = dot(sphere.xyz, sphere.xyz) - along * along;
+    if (along < -sphere.w || distance2 > sphere.w * sphere.w)
+        return;
+
+    OreCell cell = Cells[index];
+
+    float3 localOrigin = cell.LocalOrigin.xyz;
+    float3 localDirection = float3(
+        dot(direction, cell.BasisX.xyz) * cell.BasisX.w,
+        dot(direction, cell.BasisY.xyz) * cell.BasisY.w,
+        dot(direction, cell.BasisZ.xyz) * cell.BasisZ.w
+    );
+
+    float t;
+    uint cellMaterial;
+    int3 cellVoxel;
+    int3 cellNormal;
+    if (TraceCell(
+            index,
+            localOrigin,
+            localDirection,
+            hit.nearest,
+            t,
+            cellMaterial,
+            cellVoxel,
+            cellNormal))
+    {
+        hit.nearest = t;
+        hit.material = cellMaterial;
+        hit.local = localOrigin + localDirection * t;
+        hit.normal = cellNormal;
+        hit.voxel = cellVoxel;
+        hit.cell = index;
+    }
+}
+
 float4 __pixel_shader(PostprocessVertex input) : SV_Target0
 {
-    // Pixels outside the detector cells' screen bounds have no ore to show;
-    // reject them before touching any cell data.
-    if (input.uv.x < ScreenRect.x || input.uv.y < ScreenRect.y ||
-        input.uv.x > ScreenRect.z || input.uv.y > ScreenRect.w)
+    // Each 32x32 screen tile carries a bitmask of the cells whose screen
+    // bounds touch it. Tiles with no cells reject the pixel immediately, so
+    // most of the screen costs two constant-buffer reads.
+    int2 tile = clamp((int2)(input.uv * 32.0), int2(0, 0), int2(31, 31));
+    int tileIndex = tile.y * 32 + tile.x;
+    uint low = TileMaskLow[tileIndex];
+    uint high = TileMaskHigh[tileIndex];
+    if ((low | high) == 0)
     {
         discard;
         return float4(0, 0, 0, 0);
@@ -191,64 +249,41 @@ float4 __pixel_shader(PostprocessVertex input) : SV_Target0
     float3 ray = ComputeRay(input.uv);
     float3 direction = normalize(mul(ray, (float3x3)InvView));
 
-    int count = (int)Params.x;
+    HitState hit;
+    hit.nearest = 1e30;
+    hit.material = 0;
+    hit.local = float3(0, 0, 0);
+    hit.normal = int3(0, 0, 0);
+    hit.voxel = int3(0, 0, 0);
+    hit.cell = -1;
 
-    float nearest = 1e30;
-    uint material = 0;
-    float3 hitLocal = float3(0, 0, 0);
-    int3 hitNormal = int3(0, 0, 0);
-    int3 hitVoxel = int3(0, 0, 0);
-    int hitCell = -1;
-
-    // unrolled dynamically by the driver
-    for (int i = 0; i < count; i++)
+    uint bits = low;
+    while (bits != 0)
     {
-        // Cheap bounding-sphere rejection in world space: most cells are not
-        // anywhere near this pixel's ray, and this test avoids touching the
-        // full cell data or doing any divisions for them.
-        float4 sphere = Spheres[i];
-        float along = dot(sphere.xyz, direction);
-        float distance2 = dot(sphere.xyz, sphere.xyz) - along * along;
-        if (along < -sphere.w || distance2 > sphere.w * sphere.w)
-            continue;
-
-        OreCell cell = Cells[i];
-
-        float3 localOrigin = cell.LocalOrigin.xyz;
-        float3 localDirection = float3(
-            dot(direction, cell.BasisX.xyz) * cell.BasisX.w,
-            dot(direction, cell.BasisY.xyz) * cell.BasisY.w,
-            dot(direction, cell.BasisZ.xyz) * cell.BasisZ.w
-        );
-
-        float t;
-        uint cellMaterial;
-        int3 cellVoxel;
-        int3 cellNormal;
-        if (TraceCell(
-                i,
-                localOrigin,
-                localDirection,
-                nearest,
-                t,
-                cellMaterial,
-                cellVoxel,
-                cellNormal))
-        {
-            nearest = t;
-            material = cellMaterial;
-            hitLocal = localOrigin + localDirection * t;
-            hitNormal = cellNormal;
-            hitVoxel = cellVoxel;
-            hitCell = i;
-        }
+        uint bit = firstbitlow(bits);
+        bits &= bits - 1;
+        ConsiderCell((int)bit, direction, hit);
     }
 
-    if (hitCell < 0)
+    bits = high;
+    while (bits != 0)
+    {
+        uint bit = firstbitlow(bits);
+        bits &= bits - 1;
+        ConsiderCell(32 + (int)bit, direction, hit);
+    }
+
+    if (hit.cell < 0)
     {
         discard;
         return float4(0, 0, 0, 0);
     }
+
+    int hitCell = hit.cell;
+    uint material = hit.material;
+    float3 hitLocal = hit.local;
+    int3 hitNormal = hit.normal;
+    int3 hitVoxel = hit.voxel;
 
     OreCell cell = Cells[hitCell];
     float3 worldNormal = normalize(

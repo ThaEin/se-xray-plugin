@@ -27,11 +27,15 @@ public static class OreVoxelRenderer
     private const int CellSize = OreVoxelScene.CellSizeVoxels;
     private const int TextureDepth = MaxCells * CellSize;
     private const int TextureSliceBytes = CellSize * CellSize;
+    private const int TileGrid = 32;
+    private const int TileCount = TileGrid * TileGrid;
+
     private const int ConstantsSize =
         16
         + 4 * 16
         + 16
         + 16
+        + TileCount * 4 * 2
         + MaxCells * 16
         + MaxCells * 16 * 5
         + OreVoxelScene.PaletteSize * 16;
@@ -46,6 +50,8 @@ public static class OreVoxelRenderer
         public Vector4 InvView3;
         public Vector4 Params; // x = cell count, y = version, z = time, w = alpha
         public Vector4 ScreenRect; // min uv, max uv of all cells on screen
+        public fixed uint TileMaskLow[TileCount]; // cells 0..31 per screen tile
+        public fixed uint TileMaskHigh[TileCount]; // cells 32..63 per screen tile
         public fixed float Spheres[MaxCells * 4]; // camera-relative center + radius
         public fixed float Cells[MaxCells * 20];
         public fixed float Palette[OreVoxelScene.PaletteSize * 4];
@@ -237,6 +243,86 @@ public static class OreVoxelRenderer
         return true;
     }
 
+    private static unsafe void BuildTileMasks(
+        ref OreVoxelConstants constants,
+        MyEnvironmentMatrices matrices,
+        OreVoxelScene scene
+    )
+    {
+        Matrix viewProjection = matrices.ViewProjectionAt0;
+        Vector3D camera = matrices.CameraPosition;
+
+        fixed (uint* low = constants.TileMaskLow)
+        fixed (uint* high = constants.TileMaskHigh)
+        {
+        for (int i = 0; i < scene.Cells.Length; i++)
+        {
+            OreVoxelCell cell = scene.Cells[i];
+            float minU = float.MaxValue;
+            float minV = float.MaxValue;
+            float maxU = float.MinValue;
+            float maxV = float.MinValue;
+            bool anyFront = false;
+            bool anyBehind = false;
+
+            for (int corner = 0; corner < 8; corner++)
+            {
+                float x = (corner & 1) != 0 ? CellSize : 0f;
+                float y = (corner & 2) != 0 ? CellSize : 0f;
+                float z = (corner & 4) != 0 ? CellSize : 0f;
+
+                Vector3D world =
+                    cell.WorldOrigin
+                    + (Vector3D)cell.BasisX * x
+                    + (Vector3D)cell.BasisY * y
+                    + (Vector3D)cell.BasisZ * z;
+
+                Vector3D ndc = Vector3D.Transform(world - camera, viewProjection);
+                if (ndc.Z <= 0.0 || ndc.Z >= 1.0)
+                {
+                    anyBehind = true;
+                    continue;
+                }
+
+                anyFront = true;
+                float u = (float)(ndc.X * 0.5 + 0.5);
+                float v = (float)(ndc.Y * -0.5 + 0.5);
+                minU = Math.Min(minU, u);
+                minV = Math.Min(minV, v);
+                maxU = Math.Max(maxU, u);
+                maxV = Math.Max(maxV, v);
+            }
+
+            if (!anyFront)
+                continue;
+
+            uint bit = 1u << (i & 31);
+            uint* mask = i < 32 ? low : high;
+
+            if (anyBehind)
+            {
+                // Near-plane straddler: mark every tile, the sphere test in the
+                // shader still rejects most pixels.
+                for (int tile = 0; tile < TileCount; tile++)
+                    mask[tile] |= bit;
+                continue;
+            }
+
+            int tileX0 = Math.Clamp((int)Math.Floor(minU * TileGrid) - 1, 0, TileGrid - 1);
+            int tileY0 = Math.Clamp((int)Math.Floor(minV * TileGrid) - 1, 0, TileGrid - 1);
+            int tileX1 = Math.Clamp((int)Math.Floor(maxU * TileGrid) + 1, 0, TileGrid - 1);
+            int tileY1 = Math.Clamp((int)Math.Floor(maxV * TileGrid) + 1, 0, TileGrid - 1);
+
+            for (int ty = tileY0; ty <= tileY1; ty++)
+            {
+                uint* row = mask + ty * TileGrid;
+                for (int tx = tileX0; tx <= tileX1; tx++)
+                    row[tx] |= bit;
+            }
+        }
+        }
+    }
+
     private static unsafe OreVoxelConstants BuildConstants(
         MyEnvironmentMatrices matrices,
         OreVoxelScene scene,
@@ -324,6 +410,8 @@ public static class OreVoxelRenderer
             palette[i * 4 + 2] = color.Z;
             palette[i * 4 + 3] = color.W;
         }
+
+        BuildTileMasks(ref constants, matrices, scene);
 
         return constants;
     }
