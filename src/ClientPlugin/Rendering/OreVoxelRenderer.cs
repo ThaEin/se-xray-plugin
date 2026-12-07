@@ -31,6 +31,7 @@ public static class OreVoxelRenderer
         16
         + 4 * 16
         + 16
+        + 16
         + MaxCells * 16
         + MaxCells * 16 * 5
         + OreVoxelScene.PaletteSize * 16;
@@ -44,6 +45,7 @@ public static class OreVoxelRenderer
         public Vector4 InvView2;
         public Vector4 InvView3;
         public Vector4 Params; // x = cell count, y = version, z = time, w = alpha
+        public Vector4 ScreenRect; // min uv, max uv of all cells on screen
         public fixed float Spheres[MaxCells * 4]; // camera-relative center + radius
         public fixed float Cells[MaxCells * 20];
         public fixed float Palette[OreVoxelScene.PaletteSize * 4];
@@ -100,14 +102,21 @@ public static class OreVoxelRenderer
         if (scene == null || scene.IsEmpty || scene.Cells.Length > MaxCells)
             return;
 
+        var matrices = MyRender11.Environment.Matrices;
+
+        // If no cell is in front of the camera, skip the pass entirely. When
+        // only part of the screen is covered, the shader rejects the rest with
+        // the same rectangle before touching the voxel data.
+        if (!ComputeScreenRect(matrices, scene, out Vector4 screenRect))
+            return;
+
         if (!EnsureShader())
             return;
 
         EnsureTexture();
         UploadVoxels(rc, scene);
 
-        var matrices = MyRender11.Environment.Matrices;
-        var constants = BuildConstants(matrices, scene);
+        var constants = BuildConstants(matrices, scene, screenRect);
 
         rc.SetRtv(destination);
         rc.SetRasterizerState(MyRasterizerStateManager.NocullRasterizerState);
@@ -128,7 +137,8 @@ public static class OreVoxelRenderer
             s_loggedFirstDraw = true;
             MyLog.Default.WriteLine(
                 $"{Plugin.Name}: raymarch drawing {scene.Cells.Length} cells, "
-                    + $"{scene.TotalVoxels} voxels"
+                    + $"{scene.TotalVoxels} voxels, rect "
+                    + $"({screenRect.X:F2},{screenRect.Y:F2})-({screenRect.Z:F2},{screenRect.W:F2})"
             );
         }
 
@@ -142,9 +152,91 @@ public static class OreVoxelRenderer
         rc.SetRasterizerState(null);
     }
 
+    private static bool ComputeScreenRect(
+        MyEnvironmentMatrices matrices,
+        OreVoxelScene scene,
+        out Vector4 rect
+    )
+    {
+        Matrix viewProjection = matrices.ViewProjectionAt0;
+        float minU = float.MaxValue;
+        float minV = float.MaxValue;
+        float maxU = float.MinValue;
+        float maxV = float.MinValue;
+        bool anyFront = false;
+
+        for (int i = 0; i < scene.Cells.Length; i++)
+        {
+            OreVoxelCell cell = scene.Cells[i];
+            bool cellBehind = false;
+            bool cellFront = false;
+
+            for (int corner = 0; corner < 8; corner++)
+            {
+                float x = (corner & 1) != 0 ? CellSize : 0f;
+                float y = (corner & 2) != 0 ? CellSize : 0f;
+                float z = (corner & 4) != 0 ? CellSize : 0f;
+
+                Vector3 world = (Vector3)(
+                    cell.WorldOrigin
+                    + cell.BasisX * x
+                    + cell.BasisY * y
+                    + cell.BasisZ * z
+                );
+
+                Vector4 clip = Vector4.Transform(new Vector4(world, 1f), viewProjection);
+                if (clip.W <= 1e-4f)
+                {
+                    cellBehind = true;
+                    continue;
+                }
+
+                cellFront = true;
+                float u = 0.5f + 0.5f * clip.X / clip.W;
+                float v = 0.5f - 0.5f * clip.Y / clip.W;
+                minU = Math.Min(minU, u);
+                minV = Math.Min(minV, v);
+                maxU = Math.Max(maxU, u);
+                maxV = Math.Max(maxV, v);
+            }
+
+            // A cell cut by the near plane can cover an arbitrary screen area.
+            if (cellBehind && cellFront)
+            {
+                rect = new Vector4(0f, 0f, 1f, 1f);
+                return true;
+            }
+
+            if (cellFront)
+                anyFront = true;
+        }
+
+        if (!anyFront)
+        {
+            rect = default;
+            return false;
+        }
+
+        const float margin = 0.01f;
+        minU -= margin;
+        minV -= margin;
+        maxU += margin;
+        maxV += margin;
+
+        if (maxU < 0f || maxV < 0f || minU > 1f || minV > 1f)
+        {
+            rect = default;
+            return false;
+        }
+
+        rect = new Vector4(minU, minV, maxU, maxV);
+        return true;
+    }
+
     private static unsafe OreVoxelConstants BuildConstants(
         MyEnvironmentMatrices matrices,
-        OreVoxelScene scene
+        OreVoxelScene scene,
+        Vector4 screenRect
     )
     {
         Matrix proj = matrices.Projection;
@@ -169,6 +261,7 @@ public static class OreVoxelRenderer
                 (float)MyCommon.FrameTime.Seconds,
                 0.9f
             ),
+            ScreenRect = screenRect,
         };
 
         float* spheres = constants.Spheres;

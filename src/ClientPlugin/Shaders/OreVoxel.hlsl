@@ -25,6 +25,7 @@ cbuffer OreVoxelConstants : register(b8)
     float4   ProjParams;
     float4x4 InvView;    // transposed the same way as the game matrices
     float4   Params;     // x = cell count, y = version, z = time, w = alpha
+    float4   ScreenRect; // min uv, max uv covered by the detector cells
     float4   Spheres[64]; // xyz = camera-relative cell center, w = bounding radius
     OreCell  Cells[64];
     float4   Palette[256];
@@ -178,6 +179,15 @@ bool TraceCell(
 
 float4 __pixel_shader(PostprocessVertex input) : SV_Target0
 {
+    // Pixels outside the detector cells' screen bounds have no ore to show;
+    // reject them before touching any cell data.
+    if (input.uv.x < ScreenRect.x || input.uv.y < ScreenRect.y ||
+        input.uv.x > ScreenRect.z || input.uv.y > ScreenRect.w)
+    {
+        discard;
+        return float4(0, 0, 0, 0);
+    }
+
     float3 ray = ComputeRay(input.uv);
     float3 direction = normalize(mul(ray, (float3x3)InvView));
 
