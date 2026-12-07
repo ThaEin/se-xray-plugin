@@ -85,6 +85,7 @@ public static class OreVoxelRenderer
     private static int s_uploadedVersion = -1;
     private static bool s_loggedFirstDraw;
     private static bool s_loggedMask;
+    private static bool s_loggedMaskUnavailable;
 
     private static Texture2D s_overlayTexture;
     private static RenderTargetView s_overlayRtv;
@@ -467,8 +468,33 @@ public static class OreVoxelRenderer
         maskSrv = null;
         maskSize = default;
 
-        if (!TerrainStencil.Supported || !TerrainStencil.MarkingApplied)
+        if (!TerrainStencil.Supported)
+        {
+            if (!s_loggedMaskUnavailable)
+            {
+                s_loggedMaskUnavailable = true;
+                MyLog.Default.WriteLine(
+                    $"{Plugin.Name}: terrain stencil unavailable "
+                        + $"(multisampling={MyRender11.MultisamplingEnabled}, "
+                        + $"stereo={MyStereoRender.Enable})"
+                );
+            }
+
             return false;
+        }
+
+        if (!TerrainStencil.MarkingApplied)
+        {
+            if (!s_loggedMaskUnavailable)
+            {
+                s_loggedMaskUnavailable = true;
+                MyLog.Default.WriteLine(
+                    $"{Plugin.Name}: terrain stencil not marked yet, overlay is not masked"
+                );
+            }
+
+            return false;
+        }
 
         IDepthStencil depthStencil = MyGBuffer.Main?.ResolvedDepthStencil;
         if (depthStencil == null)

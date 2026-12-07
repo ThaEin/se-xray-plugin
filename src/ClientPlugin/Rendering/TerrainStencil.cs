@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using SharpDX.Direct3D11;
+using VRage.Render11.RenderContext;
 using VRage.Render11.Resources;
 using VRage.Utils;
 using VRageRender;
@@ -79,6 +80,26 @@ internal static class TerrainStencil
     {
         if (t_scopeDepth > 0 && --t_scopeDepth == 0)
             t_terrain = false;
+    }
+
+    /// <summary>
+    /// Replacement for the inlined <c>MyRenderContext.SetDepthStencilState</c>
+    /// call sites in the GBuffer passes. It applies the original state normally
+    /// outside an active scope and a stencil-marking copy inside one.
+    /// </summary>
+    public static void ApplyDepthStencilState(
+        MyRenderContext rc,
+        IDepthStencilState dss,
+        int stencilRef
+    )
+    {
+        if (TryGetSubstitute(dss, out IDepthStencilState substitute, out int refValue))
+        {
+            rc.SetDepthStencilState(substitute, refValue);
+            return;
+        }
+
+        rc.SetDepthStencilState(dss, stencilRef);
     }
 
     /// <summary>

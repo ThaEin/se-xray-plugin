@@ -1,12 +1,11 @@
 using System;
+using System.Collections.Generic;
+using System.Reflection;
+using System.Reflection.Emit;
 using HarmonyLib;
-using SharpDX.Direct3D11;
 using SeXray.Rendering;
 using VRage.Render11.GeometryStage2.RenderPass;
 using VRage.Render11.RenderContext;
-using VRage.Render11.RenderContext.Internal;
-using VRage.Render11.Resources;
-using VRage.Utils;
 using VRageRender;
 using VRageRender.Import;
 
@@ -15,6 +14,10 @@ namespace SeXray.Patches;
 /// <summary>
 /// Legacy GeometryStage GBuffer pass: this is where planet and asteroid voxel
 /// cells are rasterized. Mark them as terrain, everything else as not terrain.
+///
+/// The depth-stencil state is set inside the pass, and that call site is
+/// inlined by the JIT, so patching MyRenderContext.SetDepthStencilState never
+/// sees it. A transpiler rewrites the call in this caller instead.
 /// </summary>
 [HarmonyPatch(typeof(MyGBufferPass), "RecordCommandsInternal", new[] { typeof(MyRenderableProxy) })]
 internal static class TerrainStencilVoxelPatch
@@ -29,11 +32,44 @@ internal static class TerrainStencilVoxelPatch
         TerrainStencil.Exit();
     }
 
+    private static IEnumerable<CodeInstruction> Transpiler(
+        IEnumerable<CodeInstruction> instructions
+    )
+    {
+        return ReplaceStateCalls(instructions);
+    }
+
     private static bool IsTerrain(MyMeshDrawTechnique technique)
     {
         return technique == MyMeshDrawTechnique.VOXEL_MAP
             || technique == MyMeshDrawTechnique.VOXEL_MAP_SINGLE
             || technique == MyMeshDrawTechnique.VOXEL_MAP_MULTI;
+    }
+
+    internal static IEnumerable<CodeInstruction> ReplaceStateCalls(
+        IEnumerable<CodeInstruction> instructions
+    )
+    {
+        MethodInfo setState = AccessTools.Method(
+            typeof(MyRenderContext),
+            nameof(MyRenderContext.SetDepthStencilState)
+        );
+        MethodInfo helper = AccessTools.Method(
+            typeof(TerrainStencil),
+            nameof(TerrainStencil.ApplyDepthStencilState)
+        );
+
+        var result = new List<CodeInstruction>(instructions);
+        foreach (CodeInstruction instruction in result)
+        {
+            if (instruction.Calls(setState))
+            {
+                instruction.opcode = OpCodes.Call;
+                instruction.operand = helper;
+            }
+        }
+
+        return result;
     }
 }
 
@@ -53,11 +89,19 @@ internal static class TerrainStencilModelPatch
     {
         TerrainStencil.Exit();
     }
+
+    private static IEnumerable<CodeInstruction> Transpiler(
+        IEnumerable<CodeInstruction> instructions
+    )
+    {
+        return TerrainStencilVoxelPatch.ReplaceStateCalls(instructions);
+    }
 }
 
 /// <summary>
 /// Foliage is rendered into the main GBuffer by its own pass after the
 /// GeometryStage draws. It is geometry, not ground, so it clears the bit.
+/// The state is set in Begin(), which runs while Render()'s scope is active.
 /// </summary>
 [HarmonyPatch(typeof(MyFoliageRenderingPass), "Render")]
 internal static class TerrainStencilFoliagePatch
@@ -73,66 +117,13 @@ internal static class TerrainStencilFoliagePatch
     }
 }
 
-/// <summary>
-/// Single choke point for depth-stencil state changes. While a GBuffer pass is
-/// being recorded, depth-writing states are swapped for a copy that also
-/// replaces our stencil bit with 1 (terrain) or 0 (everything else).
-///
-/// The replacement is applied through the render context's own state cache so
-/// later state changes by the game keep working. Calling the original method
-/// directly is not safe here: Harmony has already redirected it.
-/// </summary>
-[HarmonyPatch(typeof(MyRenderContext), nameof(MyRenderContext.SetDepthStencilState))]
-internal static class TerrainStencilStatePatch
+[HarmonyPatch(typeof(MyFoliageRenderingPass), "Begin")]
+internal static class TerrainStencilFoliageBeginPatch
 {
-    private static AccessTools.FieldRef<MyRenderContext, MyRenderContextState> s_stateField;
-    private static bool s_stateFieldResolved;
-    private static bool s_failed;
-
-    private static bool Prefix(MyRenderContext __instance, IDepthStencilState dss)
+    private static IEnumerable<CodeInstruction> Transpiler(
+        IEnumerable<CodeInstruction> instructions
+    )
     {
-        if (s_failed || !TerrainStencil.IsActive)
-            return true;
-
-        if (!EnsureStateField())
-            return true;
-
-        if (
-            !TerrainStencil.TryGetSubstitute(
-                dss,
-                out IDepthStencilState substitute,
-                out int stencilRef
-            )
-        )
-            return true;
-
-        DepthStencilState resource = ((IDepthStencilStateInternal)substitute).Resource;
-        s_stateField(__instance).SetDepthStencilState(resource, stencilRef);
-        return false;
-    }
-
-    private static bool EnsureStateField()
-    {
-        if (s_stateFieldResolved)
-            return s_stateField != null;
-
-        s_stateFieldResolved = true;
-
-        try
-        {
-            s_stateField = AccessTools.FieldRefAccess<MyRenderContext, MyRenderContextState>(
-                "m_state"
-            );
-        }
-        catch (Exception e)
-        {
-            s_failed = true;
-            MyLog.Default.Error(
-                $"{Plugin.Name}: failed to hook the render context state, "
-                    + $"terrain masking is disabled: {e}"
-            );
-        }
-
-        return s_stateField != null;
+        return TerrainStencilVoxelPatch.ReplaceStateCalls(instructions);
     }
 }
