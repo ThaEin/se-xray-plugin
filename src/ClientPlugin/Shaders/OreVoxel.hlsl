@@ -466,31 +466,34 @@ float4 __pixel_shader(PostprocessVertex input) : SV_Target0
     float sourceCount = WaveParams.x;
     float period = max(WaveParams.y, 0.5);
     float speed = WaveParams.z;
-    float width = max(WaveParams.w, 1.0);
+    float trail = max(WaveParams.w, 1.0);
     float phase = fmod(time, period);
     float radius = phase * speed;
-    float decay = exp(-phase / 5.0);
 
+    // Sharp leading edge, long exponential tail behind it: ore lights up as
+    // the front passes and fades back to its resting brightness over `trail`
+    // metres of wave travel.
     float wave = 0.0;
     if (sourceCount > 0.5)
     {
         int count = (int)sourceCount;
         for (int i = 0; i < count; i++)
         {
-            float distanceToSource = distance(absoluteWorld, Sources[i].xyz);
-            float band = exp(-pow((distanceToSource - radius) / width, 2.0));
-            wave = max(wave, band);
+            float behind = radius - distance(absoluteWorld, Sources[i].xyz);
+            if (behind > 0.0)
+                wave = max(wave, exp(-behind / trail));
         }
     }
     else
     {
-        float distanceToCamera = distance(absoluteWorld, CameraPosition.xyz);
-        wave = exp(-pow((distanceToCamera - radius) / width, 2.0));
+        float behind = radius - distance(absoluteWorld, CameraPosition.xyz);
+        if (behind > 0.0)
+            wave = exp(-behind / trail);
     }
 
     float3 tone = base * (0.45 + 0.9 * grainValue) * (0.55 + 0.75 * thickness);
     tone *= lerp(0.3, 1.0, fadeSmooth);
-    tone *= 0.7 + 0.6 * wave * decay;
+    tone *= 0.35 + wave;
     float3 color = tone * shade * variation * edgeShade;
 
     // Alpha carries the normalized hit distance: the composite uses it to
