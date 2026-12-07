@@ -383,7 +383,7 @@ public static class OreVoxelRenderer
                 scene.Cells.Length,
                 scene.Version,
                 (float)MyCommon.FrameTime.Seconds,
-                0.9f
+                0.85f
             ),
             ScreenRect = screenRect,
         };

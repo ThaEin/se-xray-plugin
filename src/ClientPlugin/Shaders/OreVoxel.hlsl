@@ -323,11 +323,38 @@ float4 __pixel_shader(PostprocessVertex input) : SV_Target0
     float edgeX = hitNormal.x == 0 ? min(fraction.x, 1.0 - fraction.x) : 1.0;
     float edgeY = hitNormal.y == 0 ? min(fraction.y, 1.0 - fraction.y) : 1.0;
     float edgeZ = hitNormal.z == 0 ? min(fraction.z, 1.0 - fraction.z) : 1.0;
-    float edge = smoothstep(0.0, 0.08, min(min(edgeX, edgeY), edgeZ));
-    float edgeShade = lerp(0.55, 1.0, edge);
+    float edge = smoothstep(0.0, 0.06, min(min(edgeX, edgeY), edgeZ));
+    float edgeShade = lerp(0.6, 1.0, edge);
+
+    // Ore-block texture: a stable 4x4 speckle pattern on the hit face, like
+    // ore blocks in the reference. At long range it fades to the average tone
+    // to avoid shimmering.
+    uint faceIndex = hitNormal.x != 0
+        ? (hitNormal.x > 0 ? 1u : 0u)
+        : (hitNormal.y != 0 ? (hitNormal.y > 0 ? 3u : 2u) : (hitNormal.z > 0 ? 5u : 4u));
+
+    float2 faceUv = hitNormal.x != 0
+        ? fraction.yz
+        : (hitNormal.y != 0 ? fraction.xz : fraction.xy);
+    uint2 texel = (uint2)floor(faceUv * 4.0);
+    uint speckleHash = seed
+        ^ (faceIndex * 2246822519u)
+        ^ (texel.x * 3266489917u)
+        ^ (texel.y * 668265263u);
+    float speckle = Hash(speckleHash);
+    float detail = saturate(1.0 - hit.nearest / 120.0);
+    float pattern = lerp(0.55, step(0.4, speckle), detail);
 
     float3 srgb = Palette[material].rgb;
-    float3 color = pow(max(srgb, 0.0), 2.2) * shade * variation * edgeShade;
+    float3 base = pow(max(srgb, 0.0), 2.2);
+
+    // Mute the palette a little so the overlay sits closer to the game's
+    // desaturated look instead of reading as pure neon.
+    float luma = dot(base, float3(0.2126, 0.7152, 0.0722));
+    base = lerp(base, luma.xxx, 0.2);
+
+    float3 tone = lerp(base * 0.45, base, 0.35 + 0.65 * pattern);
+    float3 color = tone * shade * variation * edgeShade;
 
     // Premultiplied alpha: the overlay is rendered at reduced resolution and
     // then resampled over the backbuffer.
