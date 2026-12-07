@@ -37,6 +37,8 @@ public static class OreVoxelRenderer
         + 16
         + 16
         + 16
+        + 16
+        + OreVoxelScene.MaxDetectors * 16
         + TileCount * 4 * 2
         + MaxCells * 16
         + MaxCells * 16 * 5
@@ -53,6 +55,8 @@ public static class OreVoxelRenderer
         public Vector4 Params; // x = cell count, y = version, z = time, w = alpha
         public Vector4 CameraPosition; // absolute position for world-locked effects
         public Vector4 ScreenRect; // min uv, max uv of all cells on screen
+        public Vector4 WaveParams; // x = source count, y = period, z = speed, w = width
+        public fixed float Sources[OreVoxelScene.MaxDetectors * 4]; // absolute positions
         public fixed uint TileMasks[TileCount * 2]; // interleaved low/high per tile
         public fixed float Spheres[MaxCells * 4]; // camera-relative center + radius
         public fixed float Cells[MaxCells * 20];
@@ -461,6 +465,20 @@ public static class OreVoxelRenderer
             CameraPosition = new Vector4((float)camera.X, (float)camera.Y, (float)camera.Z, 0f),
             ScreenRect = screenRect,
         };
+
+        float* sources = constants.Sources;
+        Vector3D[] detectors = scene.Detectors;
+        int detectorCount = Math.Min(detectors.Length, OreVoxelScene.MaxDetectors);
+        constants.WaveParams = new Vector4(detectorCount, 6f, 30f, 8f);
+
+        for (int i = 0; i < detectorCount; i++)
+        {
+            Vector3D position = detectors[i];
+            sources[i * 4] = (float)position.X;
+            sources[i * 4 + 1] = (float)position.Y;
+            sources[i * 4 + 2] = (float)position.Z;
+            sources[i * 4 + 3] = 0f;
+        }
 
         float* spheres = constants.Spheres;
         float* cells = constants.Cells;

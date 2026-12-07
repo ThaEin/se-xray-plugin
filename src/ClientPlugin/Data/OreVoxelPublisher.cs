@@ -6,6 +6,7 @@ using Sandbox.Game.Gui;
 using Sandbox.Game.World;
 using SeXray.Input;
 using VRage.Game;
+using VRage.Game.Entity;
 using VRage.Utils;
 using VRage.Voxels;
 using VRageMath;
@@ -33,6 +34,7 @@ public static class OreVoxelPublisher
     private static readonly List<CellKey> ToRemove = new(16);
     private static readonly Dictionary<long, MyVoxelBase> SubscribedMaps = new();
     private static readonly HashSet<long> DirtyMaps = new();
+    private static readonly HashSet<long> DetectorIds = new();
     private static readonly object DirtyLock = new();
 
     private static readonly Vector4[] PaletteColors = new Vector4[256];
@@ -105,10 +107,15 @@ public static class OreVoxelPublisher
             Array.Clear(group.Materials, 0, group.Materials.Length);
         }
 
+        DetectorIds.Clear();
+
         foreach (var marker in markers)
         {
             if (marker?.VoxelMap == null || marker.VoxelMap.Closed || marker.VoxelMap.MarkedForClose)
                 continue;
+
+            if (marker.DetectorId != 0 && DetectorIds.Count < OreVoxelScene.MaxDetectors)
+                DetectorIds.Add(marker.DetectorId);
 
             var key = new CellKey(marker.VoxelMap.EntityId, marker.CellCoord);
             if (!Groups.TryGetValue(key, out var group))
@@ -325,7 +332,21 @@ public static class OreVoxelPublisher
             s_version++;
         }
 
-        s_scene = new OreVoxelScene(cells, voxels, s_palette, s_version, totalVoxels);
+        var detectors = new Vector3D[DetectorIds.Count];
+        int detectorCount = 0;
+        foreach (long detectorId in DetectorIds)
+        {
+            if (MyEntities.TryGetEntityById(detectorId, out MyEntity detector) &&
+                detector?.PositionComp != null)
+            {
+                detectors[detectorCount++] = detector.PositionComp.GetPosition();
+            }
+        }
+
+        if (detectorCount != detectors.Length)
+            Array.Resize(ref detectors, detectorCount);
+
+        s_scene = new OreVoxelScene(cells, voxels, detectors, s_palette, s_version, totalVoxels);
 
         string summary = $"voxel scene {cells.Length} cells, {totalVoxels} voxels";
         if (summary != s_lastLog)

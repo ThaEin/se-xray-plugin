@@ -27,6 +27,8 @@ cbuffer OreVoxelConstants : register(b8)
     float4   Params;     // x = cell count, y = version, z = time, w = alpha
     float4   CameraPosition; // absolute camera position for world-locked effects
     float4   ScreenRect; // min uv, max uv covered by the detector cells
+    float4   WaveParams; // x = source count, y = period, z = speed, w = width
+    float4   Sources[16]; // absolute detector positions
     // Two screen tiles per element: (cells 0..31 of tile 0, cells 32..63 of
     // tile 0, cells 0..31 of tile 1, cells 32..63 of tile 1). uint4 elements
     // keep the constant-buffer packing at 16 bytes and match the C# layout.
@@ -459,8 +461,36 @@ float4 __pixel_shader(PostprocessVertex input) : SV_Target0
     float luma = dot(base, float3(0.2126, 0.7152, 0.0722));
     base = lerp(luma.xxx, base, lerp(0.35, 1.0, fade));
 
+    // Scanner wave: the ore rests at 70% brightness; a ring travelling out
+    // from every active detector restores it, fading as the wave expands.
+    float sourceCount = WaveParams.x;
+    float period = max(WaveParams.y, 0.5);
+    float speed = WaveParams.z;
+    float width = max(WaveParams.w, 1.0);
+    float phase = fmod(time, period);
+    float radius = phase * speed;
+    float decay = exp(-phase / 2.5);
+
+    float wave = 0.0;
+    if (sourceCount > 0.5)
+    {
+        int count = (int)sourceCount;
+        for (int i = 0; i < count; i++)
+        {
+            float distanceToSource = distance(absoluteWorld, Sources[i].xyz);
+            float band = exp(-pow((distanceToSource - radius) / width, 2.0));
+            wave = max(wave, band);
+        }
+    }
+    else
+    {
+        float distanceToCamera = distance(absoluteWorld, CameraPosition.xyz);
+        wave = exp(-pow((distanceToCamera - radius) / width, 2.0));
+    }
+
     float3 tone = base * (0.45 + 0.9 * grainValue) * (0.55 + 0.75 * thickness);
     tone *= lerp(0.3, 1.0, fadeSmooth);
+    tone *= 0.7 + 0.6 * wave * decay;
     float3 color = tone * shade * variation * edgeShade;
 
     // Alpha carries the normalized hit distance: the composite uses it to

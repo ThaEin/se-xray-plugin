@@ -32,6 +32,7 @@ public readonly struct OreVoxelCell
 public sealed class OreVoxelScene
 {
     public const int MaxCells = 64;
+    public const int MaxDetectors = 16;
     public const int PaletteSize = 256;
     public const int CellSizeVoxels = 32;
     public const int VoxelsPerCell = CellSizeVoxels * CellSizeVoxels * CellSizeVoxels;
@@ -40,6 +41,7 @@ public sealed class OreVoxelScene
     public static readonly OreVoxelScene Empty = new(
         Array.Empty<OreVoxelCell>(),
         Array.Empty<byte>(),
+        Array.Empty<Vector3D>(),
         DefaultPalette,
         0,
         0
@@ -47,6 +49,7 @@ public sealed class OreVoxelScene
 
     public readonly OreVoxelCell[] Cells;
     public readonly byte[] Voxels;
+    public readonly Vector3D[] Detectors;
     public readonly Vector4[] Palette;
     public readonly int Version;
     public readonly int TotalVoxels;
@@ -54,6 +57,7 @@ public sealed class OreVoxelScene
     public OreVoxelScene(
         OreVoxelCell[] cells,
         byte[] voxels,
+        Vector3D[] detectors,
         Vector4[] palette,
         int version,
         int totalVoxels
@@ -61,6 +65,7 @@ public sealed class OreVoxelScene
     {
         Cells = cells;
         Voxels = voxels;
+        Detectors = detectors;
         Palette = palette;
         Version = version;
         TotalVoxels = totalVoxels;
