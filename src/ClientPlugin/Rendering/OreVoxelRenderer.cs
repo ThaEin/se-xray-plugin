@@ -179,13 +179,16 @@ public static class OreVoxelRenderer
 
                 // Vector3D.Transform applies the perspective divide and returns
                 // NDC, exactly like the game's own debug projection code.
+                // ViewProjectionAt0 is camera-relative (its translation row is
+                // zeroed), so subtract the camera before transforming.
                 Vector3D world =
                     cell.WorldOrigin
                     + (Vector3D)cell.BasisX * x
                     + (Vector3D)cell.BasisY * y
                     + (Vector3D)cell.BasisZ * z;
 
-                Vector3D ndc = Vector3D.Transform(world, viewProjection);
+                Vector3D relative = world - matrices.CameraPosition;
+                Vector3D ndc = Vector3D.Transform(relative, viewProjection);
                 if (ndc.Z <= 0.0 || ndc.Z >= 1.0)
                 {
                     cellBehind = true;
