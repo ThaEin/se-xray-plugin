@@ -298,6 +298,23 @@ float ValueNoise(float3 p)
     return lerp(nxy0, nxy1, f.z);
 }
 
+float3 RgbToHsv(float3 c)
+{
+    float4 K = float4(0.0, -1.0 / 3.0, 2.0 / 3.0, -1.0);
+    float4 p = lerp(float4(c.bg, K.wz), float4(c.gb, K.xy), step(c.b, c.g));
+    float4 q = lerp(float4(p.xyw, c.r), float4(c.r, p.yzx), step(p.x, c.r));
+    float d = q.x - min(q.w, q.y);
+    float e = 1.0e-10;
+    return float3(abs(q.z + (q.w - q.y) / (6.0 * d + e)), d / (q.x + e), q.x);
+}
+
+float3 HsvToRgb(float3 c)
+{
+    float4 K = float4(1.0, 2.0 / 3.0, 1.0 / 3.0, 3.0);
+    float3 p = abs(frac(c.xxx + K.xyz) * 6.0 - K.www);
+    return c.z * lerp(K.xxx, saturate(p - K.xxx), c.y);
+}
+
 float4 __pixel_shader(PostprocessVertex input) : SV_Target0
 {
     // Each 32x32 screen tile carries a bitmask of the cells whose screen
@@ -378,7 +395,7 @@ float4 __pixel_shader(PostprocessVertex input) : SV_Target0
         uint(hitVoxel.x) * 19349663u ^
         uint(hitVoxel.y) * 83492791u ^
         uint(hitVoxel.z) * 2654435761u;
-    float variation = 0.7 + 0.6 * Hash(seed);
+    float variation = 0.9 + 0.2 * Hash(seed);
 
     float3 fraction = hitLocal - floor(hitLocal);
     float edgeX = hitNormal.x == 0 ? min(fraction.x, 1.0 - fraction.x) : 1.0;
@@ -386,6 +403,10 @@ float4 __pixel_shader(PostprocessVertex input) : SV_Target0
     float edgeZ = hitNormal.z == 0 ? min(fraction.z, 1.0 - fraction.z) : 1.0;
     float edge = smoothstep(0.0, 0.04, min(min(edgeX, edgeY), edgeZ));
     float edgeShade = lerp(0.7, 1.0, edge);
+
+    // Hard voxel seams alias at range; fade them out with distance.
+    float edgeFade = saturate(1.0 - hit.nearest / 80.0);
+    edgeShade = lerp(1.0, edgeShade, edgeFade);
 
     // World-space point of the hit, used for the 3D grain.
     float3 hitWorld = cell.Origin.xyz
@@ -403,6 +424,17 @@ float4 __pixel_shader(PostprocessVertex input) : SV_Target0
 
     float3 srgb = Palette[material].rgb;
     float3 base = pow(max(srgb, 0.0), 2.2);
+
+    // Low-frequency hue/saturation variation: neighbouring voxels drift
+    // smoothly between tones instead of every cube being identical.
+    float hueShift = (ValueNoise(hitWorld * 0.075 + float3(3.1, 7.7, 1.3)) - 0.5) * 0.12;
+    float satScale = 0.75 + 0.5 * ValueNoise(hitWorld * 0.11 + float3(9.2, 1.4, 5.6));
+    float valScale = 0.8 + 0.4 * ValueNoise(hitWorld * 0.06 + float3(2.5, 8.1, 4.9));
+    float3 hsv = RgbToHsv(base);
+    hsv.x = frac(hsv.x + hueShift + 1.0);
+    hsv.y = saturate(hsv.y * satScale);
+    hsv.z = saturate(hsv.z * valScale);
+    base = HsvToRgb(hsv);
 
     // Far ore loses saturation and brightness; near ore stays vivid.
     float luma = dot(base, float3(0.2126, 0.7152, 0.0722));

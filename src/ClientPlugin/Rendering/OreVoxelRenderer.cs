@@ -201,7 +201,17 @@ public static class OreVoxelRenderer
         rc.SetRasterizerState(MyRasterizerStateManager.NocullRasterizerState);
         rc.SetBlendState(MyBlendStateManager.BlendAdditive);
         rc.SetDepthStencilState(MyDepthStencilStateManager.IgnoreDepthStencil);
-        rc.DeviceContext.PixelShader.SetConstantBuffer(CbSlot, null);
+
+        IConstantBuffer compositeCb = rc.GetObjectCB(16);
+        var compositeConstants = new OreBlurConstants
+        {
+            Params = new Vector4(1f / overlayWidth, 1f / overlayHeight, 0f, 0f),
+        };
+        var compositeMapping = MyMapping.MapDiscard(rc, compositeCb);
+        compositeMapping.WriteAndPosition(ref compositeConstants);
+        compositeMapping.Unmap();
+
+        rc.DeviceContext.PixelShader.SetConstantBuffer(CbSlot, compositeCb.Buffer);
         rc.DeviceContext.PixelShader.SetShaderResource(0, s_overlaySrv);
         rc.DeviceContext.PixelShader.SetShaderResource(1, s_blurSrvB);
         rc.DeviceContext.PixelShader.SetSampler(0, s_overlaySampler);
