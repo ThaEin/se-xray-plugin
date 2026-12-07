@@ -430,6 +430,20 @@ float4 __pixel_shader(PostprocessVertex input) : SV_Target0
     float hueShift = (ValueNoise(hitWorld * 0.075 + float3(3.1, 7.7, 1.3)) - 0.5) * 0.12;
     float satScale = 0.75 + 0.5 * ValueNoise(hitWorld * 0.11 + float3(9.2, 1.4, 5.6));
     float valScale = 0.8 + 0.4 * ValueNoise(hitWorld * 0.06 + float3(2.5, 8.1, 4.9));
+
+    // Very light temporal iridescence. The scanner-wave effect planned later
+    // can build on the same time uniform.
+    float time = Params.z;
+    float flowA = sin(
+        time * 0.55 + dot(hitWorld, float3(0.07, 0.045, 0.06)) + grainValue * 6.28318
+    );
+    float flowB = sin(
+        time * 0.33 - dot(hitWorld, float3(0.05, 0.08, 0.04)) + 1.7
+    );
+    hueShift += 0.02 * flowA;
+    satScale *= 1.0 + 0.05 * flowB;
+    valScale *= 1.0 + 0.04 * flowA;
+
     float3 hsv = RgbToHsv(base);
     hsv.x = frac(hsv.x + hueShift + 1.0);
     hsv.y = saturate(hsv.y * satScale);
