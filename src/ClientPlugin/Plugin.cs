@@ -97,6 +97,19 @@ public class Plugin : IPlugin, IHandleInputPlugin
             {
                 MyLog.Default.Warning($"{Name}: shader not found in asset folder: {path}");
             }
+
+            var compositePath = Path.Combine(folder, "OreVoxelComposite.hlsl");
+            if (File.Exists(compositePath))
+            {
+                Rendering.OreVoxelRenderer.SetCompositeShaderPath(compositePath);
+                MyLog.Default.WriteLine($"{Name}: composite shader found at {compositePath}");
+            }
+            else
+            {
+                MyLog.Default.Warning(
+                    $"{Name}: composite shader not found in asset folder: {compositePath}"
+                );
+            }
         }
         catch (Exception e)
         {

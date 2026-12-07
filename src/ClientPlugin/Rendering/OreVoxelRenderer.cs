@@ -59,9 +59,12 @@ public static class OreVoxelRenderer
     private static readonly object InitLock = new();
 
     private static volatile string s_shaderPath;
+    private static volatile string s_compositeShaderPath;
     private static bool s_failed;
     private static bool s_shaderInitialized;
+    private static bool s_compositeInitialized;
     private static MyPixelShaders.Id s_pixelShader;
+    private static MyPixelShaders.Id s_compositeShader;
 
     private static Texture3D s_texture;
     private static ShaderResourceView s_srv;
@@ -69,9 +72,22 @@ public static class OreVoxelRenderer
     private static int s_uploadedVersion = -1;
     private static bool s_loggedFirstDraw;
 
+    private static Texture2D s_overlayTexture;
+    private static RenderTargetView s_overlayRtv;
+    private static ShaderResourceView s_overlaySrv;
+    private static SamplerState s_overlaySampler;
+    private static readonly RenderTargetView[] s_overlayRtvs = new RenderTargetView[1];
+    private static int s_overlayWidth;
+    private static int s_overlayHeight;
+
     public static void SetShaderPath(string path)
     {
         s_shaderPath = path;
+    }
+
+    public static void SetCompositeShaderPath(string path)
+    {
+        s_compositeShaderPath = path;
     }
 
     public static void OnDeviceReset()
@@ -115,24 +131,29 @@ public static class OreVoxelRenderer
         if (!ComputeScreenRect(matrices, scene, out Vector4 screenRect))
             return;
 
-        if (!EnsureShader())
+        if (!EnsureShader() || !EnsureCompositeShader())
             return;
 
         EnsureTexture();
         UploadVoxels(rc, scene);
 
-        var constants = BuildConstants(matrices, scene, screenRect);
+        int overlayWidth = Math.Max(1, destination.Size.X / 2);
+        int overlayHeight = Math.Max(1, destination.Size.Y / 2);
+        EnsureOverlay(overlayWidth, overlayHeight);
 
-        rc.SetRtv(destination);
-        rc.SetRasterizerState(MyRasterizerStateManager.NocullRasterizerState);
-        rc.SetBlendState(MyBlendStateManager.BlendGui);
-        rc.SetDepthStencilState(MyDepthStencilStateManager.IgnoreDepthStencil);
+        var constants = BuildConstants(matrices, scene, screenRect);
 
         IConstantBuffer cb = rc.GetObjectCB(ConstantsSize);
         var mapping = MyMapping.MapDiscard(rc, cb);
         mapping.WriteAndPosition(ref constants);
         mapping.Unmap();
 
+        // Pass 1: raymarch into the reduced-resolution premultiplied target.
+        s_overlayRtvs[0] = s_overlayRtv;
+        rc.SetRtvs(s_overlayRtvs);
+        rc.SetRasterizerState(MyRasterizerStateManager.NocullRasterizerState);
+        rc.SetBlendState(null);
+        rc.SetDepthStencilState(MyDepthStencilStateManager.IgnoreDepthStencil);
         rc.DeviceContext.PixelShader.SetConstantBuffer(CbSlot, cb.Buffer);
         rc.DeviceContext.PixelShader.SetShaderResource(0, s_srv);
         rc.PixelShader.Set(s_pixelShader);
@@ -147,8 +168,21 @@ public static class OreVoxelRenderer
             );
         }
 
+        MyScreenPass.DrawFullscreenQuad(rc, new MyViewport(overlayWidth, overlayHeight));
+
+        // Pass 2: premultiplied-alpha composite over the backbuffer.
+        rc.SetRtv(destination);
+        rc.SetRasterizerState(MyRasterizerStateManager.NocullRasterizerState);
+        rc.SetBlendState(MyBlendStateManager.BlendAlphaPremult);
+        rc.SetDepthStencilState(MyDepthStencilStateManager.IgnoreDepthStencil);
+        rc.DeviceContext.PixelShader.SetConstantBuffer(CbSlot, null);
+        rc.DeviceContext.PixelShader.SetShaderResource(0, s_overlaySrv);
+        rc.DeviceContext.PixelShader.SetSampler(0, s_overlaySampler);
+        rc.PixelShader.Set(s_compositeShader);
+
         MyScreenPass.DrawFullscreenQuad(rc);
 
+        rc.DeviceContext.PixelShader.SetSampler(0, null);
         rc.DeviceContext.PixelShader.SetShaderResource(0, null);
         rc.DeviceContext.PixelShader.SetConstantBuffer(CbSlot, null);
         rc.SetRtvNull();
@@ -453,6 +487,45 @@ public static class OreVoxelRenderer
         }
     }
 
+    private static bool EnsureCompositeShader()
+    {
+        if (s_compositeInitialized)
+            return s_compositeShader != MyPixelShaders.Id.NULL;
+
+        lock (InitLock)
+        {
+            if (s_compositeInitialized)
+                return s_compositeShader != MyPixelShaders.Id.NULL;
+
+            string path = s_compositeShaderPath;
+            if (path == null)
+            {
+                s_compositeInitialized = true;
+                MyLog.Default.Error(
+                    $"{Plugin.Name}: no composite shader file, the effect will not render"
+                );
+                return false;
+            }
+
+            try
+            {
+                s_compositeShader = MyPixelShaders.Create(path);
+                if (s_compositeShader != MyPixelShaders.Id.NULL)
+                    MyLog.Default.WriteLine(
+                        $"{Plugin.Name}: composite shader compiled from {path}"
+                    );
+            }
+            catch (Exception e)
+            {
+                s_compositeShader = MyPixelShaders.Id.NULL;
+                MyLog.Default.Error($"{Plugin.Name}: failed to compile {path}: {e.Message}");
+            }
+
+            s_compositeInitialized = true;
+            return s_compositeShader != MyPixelShaders.Id.NULL;
+        }
+    }
+
     private static void EnsureTexture()
     {
         if (s_texture != null)
@@ -486,6 +559,50 @@ public static class OreVoxelRenderer
 
         s_srv = new ShaderResourceView(MyRender11.DeviceInstance, s_texture, srvDescription);
         s_uploadBuffer = new byte[TextureDepth * TextureSliceBytes];
+    }
+
+    private static void EnsureOverlay(int width, int height)
+    {
+        if (s_overlayTexture != null && s_overlayWidth == width && s_overlayHeight == height)
+            return;
+
+        DisposeOverlay();
+
+        var description = new Texture2DDescription
+        {
+            Width = width,
+            Height = height,
+            MipLevels = 1,
+            ArraySize = 1,
+            Format = Format.R8G8B8A8_UNorm_SRgb,
+            SampleDescription = new SampleDescription(1, 0),
+            Usage = ResourceUsage.Default,
+            BindFlags = BindFlags.RenderTarget | BindFlags.ShaderResource,
+            CpuAccessFlags = CpuAccessFlags.None,
+            OptionFlags = ResourceOptionFlags.None,
+        };
+
+        s_overlayTexture = new Texture2D(MyRender11.DeviceInstance, description);
+        s_overlayRtv = new RenderTargetView(MyRender11.DeviceInstance, s_overlayTexture);
+        s_overlaySrv = new ShaderResourceView(MyRender11.DeviceInstance, s_overlayTexture);
+        s_overlayWidth = width;
+        s_overlayHeight = height;
+
+        if (s_overlaySampler == null)
+        {
+            var samplerDescription = new SamplerStateDescription
+            {
+                Filter = Filter.MinMagMipLinear,
+                AddressU = TextureAddressMode.Clamp,
+                AddressV = TextureAddressMode.Clamp,
+                AddressW = TextureAddressMode.Clamp,
+                ComparisonFunction = Comparison.Never,
+                MinimumLod = 0f,
+                MaximumLod = float.MaxValue,
+            };
+
+            s_overlaySampler = new SamplerState(MyRender11.DeviceInstance, samplerDescription);
+        }
     }
 
     private static void UploadVoxels(MyRenderContext rc, OreVoxelScene scene)
@@ -525,5 +642,21 @@ public static class OreVoxelRenderer
         s_texture?.Dispose();
         s_texture = null;
         s_uploadBuffer = null;
+
+        DisposeOverlay();
+        s_overlaySampler?.Dispose();
+        s_overlaySampler = null;
+    }
+
+    private static void DisposeOverlay()
+    {
+        s_overlaySrv?.Dispose();
+        s_overlaySrv = null;
+        s_overlayRtv?.Dispose();
+        s_overlayRtv = null;
+        s_overlayTexture?.Dispose();
+        s_overlayTexture = null;
+        s_overlayWidth = 0;
+        s_overlayHeight = 0;
     }
 }

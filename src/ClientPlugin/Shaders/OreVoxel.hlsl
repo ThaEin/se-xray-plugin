@@ -261,7 +261,6 @@ float4 __pixel_shader(PostprocessVertex input) : SV_Target0
 
     if ((low | high) == 0)
     {
-        discard;
         return float4(0, 0, 0, 0);
     }
 
@@ -294,7 +293,6 @@ float4 __pixel_shader(PostprocessVertex input) : SV_Target0
 
     if (hit.cell < 0)
     {
-        discard;
         return float4(0, 0, 0, 0);
     }
 
@@ -331,5 +329,8 @@ float4 __pixel_shader(PostprocessVertex input) : SV_Target0
     float3 srgb = Palette[material].rgb;
     float3 color = pow(max(srgb, 0.0), 2.2) * shade * variation * edgeShade;
 
-    return float4(color, Params.w);
+    // Premultiplied alpha: the overlay is rendered at reduced resolution and
+    // then resampled over the backbuffer.
+    float alpha = Params.w;
+    return float4(color * alpha, alpha);
 }
