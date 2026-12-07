@@ -39,7 +39,9 @@ cbuffer OreVoxelConstants : register(b8)
     float4   MaskSize;   // xy = stencil size, z = 1 when the terrain mask is active
 };
 
-Texture3D<uint> Voxels : register(t0);
+// Flat voxel storage: four 8-bit voxels packed into one uint element. The
+// layout matches the upload buffer: cell, then z, then y, then x.
+Buffer<uint> Voxels : register(t0);
 // Stencil of the main depth buffer. Bit 5 is set where the first visible
 // opaque surface is voxel terrain and cleared by every other opaque draw.
 Texture2D<uint2> StencilMask : register(t1);
@@ -141,7 +143,7 @@ bool TraceCell(
     else
         normal.z = localDirection.z >= 0.0 ? -1 : 1;
 
-    int layer = cellIndex * CellSize;
+    uint layer = (uint)cellIndex * CellSize;
 
     // unrolled dynamically by the driver
     bool found = false;
@@ -149,7 +151,11 @@ bool TraceCell(
     int solidSteps = 0;
     for (int i = 0; i < MaxSteps; i++)
     {
-        uint value = Voxels.Load(int4(voxel.x, voxel.y, layer + voxel.z, 0));
+        uint index = ((layer + (uint)voxel.z) << 10)
+                   + ((uint)voxel.y << 5)
+                   + (uint)voxel.x;
+        uint word = Voxels.Load((int)(index >> 2));
+        uint value = (word >> ((index & 3u) * 8u)) & 255u;
 
         if (!found)
         {

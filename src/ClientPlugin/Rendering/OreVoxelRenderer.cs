@@ -7,6 +7,7 @@ using SharpDX;
 using SharpDX.Direct3D;
 using SharpDX.Direct3D11;
 using SharpDX.DXGI;
+using D3DBuffer = SharpDX.Direct3D11.Buffer;
 using VRage.Render11.RenderContext;
 using VRage.Render11.Resources;
 using VRage.Utils;
@@ -26,8 +27,8 @@ public static class OreVoxelRenderer
     private const int CbSlot = 8;
     private const int MaxCells = OreVoxelScene.MaxCells;
     private const int CellSize = OreVoxelScene.CellSizeVoxels;
-    private const int TextureDepth = MaxCells * CellSize;
-    private const int TextureSliceBytes = CellSize * CellSize;
+    // Raw voxel bytes. Four voxels are packed into one uint element.
+    private const int VoxelBytes = MaxCells * OreVoxelScene.VoxelsPerCell;
     private const int TileGrid = 32;
     private const int TileCount = TileGrid * TileGrid;
 
@@ -79,7 +80,7 @@ public static class OreVoxelRenderer
     private static MyPixelShaders.Id s_compositeShader;
     private static MyPixelShaders.Id s_blurShader;
 
-    private static Texture3D s_texture;
+    private static D3DBuffer s_voxelBuffer;
     private static ShaderResourceView s_srv;
     private static byte[] s_uploadBuffer;
     private static int s_uploadedVersion = -1;
@@ -174,7 +175,7 @@ public static class OreVoxelRenderer
         if (!EnsureShader() || !EnsureCompositeShader() || !EnsureBlurShader())
             return;
 
-        EnsureTexture();
+        EnsureVoxelBuffer();
         UploadVoxels(rc, scene);
 
         int overlayWidth = Math.Max(1, destination.Size.X / 2);
@@ -752,39 +753,42 @@ public static class OreVoxelRenderer
         }
     }
 
-    private static void EnsureTexture()
+    private static void EnsureVoxelBuffer()
     {
-        if (s_texture != null)
+        if (s_voxelBuffer != null)
             return;
 
-        var description = new Texture3DDescription
+        // A flat typed buffer instead of a Texture3D: the 3D texture would cap
+        // the cell count at 2048 / CellSize, while a buffer has no such limit.
+        var description = new BufferDescription
         {
-            Width = CellSize,
-            Height = CellSize,
-            Depth = TextureDepth,
-            MipLevels = 1,
-            Format = Format.R8_UInt,
+            SizeInBytes = VoxelBytes,
             Usage = ResourceUsage.Default,
             BindFlags = BindFlags.ShaderResource,
             CpuAccessFlags = CpuAccessFlags.None,
             OptionFlags = ResourceOptionFlags.None,
+            StructureByteStride = 0,
         };
 
-        s_texture = new Texture3D(MyRender11.DeviceInstance, description);
+        s_voxelBuffer = new D3DBuffer(MyRender11.DeviceInstance, description);
 
         var srvDescription = new ShaderResourceViewDescription
         {
-            Format = Format.R8_UInt,
-            Dimension = ShaderResourceViewDimension.Texture3D,
-            Texture3D = new ShaderResourceViewDescription.Texture3DResource
+            Format = Format.R32_UInt,
+            Dimension = ShaderResourceViewDimension.Buffer,
+            Buffer = new ShaderResourceViewDescription.BufferResource
             {
-                MostDetailedMip = 0,
-                MipLevels = 1,
+                FirstElement = 0,
+                ElementCount = VoxelBytes / 4,
             },
         };
 
-        s_srv = new ShaderResourceView(MyRender11.DeviceInstance, s_texture, srvDescription);
-        s_uploadBuffer = new byte[TextureDepth * TextureSliceBytes];
+        s_srv = new ShaderResourceView(
+            MyRender11.DeviceInstance,
+            s_voxelBuffer,
+            srvDescription
+        );
+        s_uploadBuffer = new byte[VoxelBytes];
     }
 
     private static void EnsureOverlay(int width, int height)
@@ -854,8 +858,9 @@ public static class OreVoxelRenderer
         var handle = GCHandle.Alloc(destination, GCHandleType.Pinned);
         try
         {
-            var box = new DataBox(handle.AddrOfPinnedObject(), CellSize, TextureSliceBytes);
-            rc.DeviceContext.UpdateSubresource(box, s_texture, 0);
+            // Pitches are ignored for buffers; the whole buffer is one box.
+            var box = new DataBox(handle.AddrOfPinnedObject(), 0, 0);
+            rc.DeviceContext.UpdateSubresource(box, s_voxelBuffer, 0);
         }
         finally
         {
@@ -865,7 +870,7 @@ public static class OreVoxelRenderer
         s_uploadedVersion = scene.Version;
 
         MyLog.Default.WriteLine(
-            $"{Plugin.Name}: voxel texture upload {scene.Cells.Length} cells, "
+            $"{Plugin.Name}: voxel buffer upload {scene.Cells.Length} cells, "
                 + $"{scene.TotalVoxels} voxels, version {scene.Version}"
         );
     }
@@ -874,8 +879,8 @@ public static class OreVoxelRenderer
     {
         s_srv?.Dispose();
         s_srv = null;
-        s_texture?.Dispose();
-        s_texture = null;
+        s_voxelBuffer?.Dispose();
+        s_voxelBuffer = null;
         s_uploadBuffer = null;
 
         DisposeOverlay();
