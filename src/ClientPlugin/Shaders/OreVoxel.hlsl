@@ -38,7 +38,7 @@ cbuffer OreVoxelConstants : register(b8)
 Texture3D<uint> Voxels : register(t0);
 
 static const int CellSize = 32;
-static const int MaxSteps = 96;
+static const int MaxSteps = 64;
 
 float3 ComputeRay(float2 uv)
 {
@@ -199,6 +199,11 @@ void ConsiderCell(int index, float3 direction, inout HitState hit)
     float along = dot(sphere.xyz, direction);
     float distance2 = dot(sphere.xyz, sphere.xyz) - along * along;
     if (along < -sphere.w || distance2 > sphere.w * sphere.w)
+        return;
+
+    // If even the closest point of this cell's sphere is beyond the nearest
+    // voxel already found, the whole cell can be skipped without marching.
+    if (along - sphere.w > hit.nearest)
         return;
 
     OreCell cell = Cells[index];
