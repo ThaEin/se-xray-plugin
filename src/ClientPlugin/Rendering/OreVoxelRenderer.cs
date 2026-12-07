@@ -173,7 +173,7 @@ public static class OreVoxelRenderer
         // Pass 2: premultiplied-alpha composite over the backbuffer.
         rc.SetRtv(destination);
         rc.SetRasterizerState(MyRasterizerStateManager.NocullRasterizerState);
-        rc.SetBlendState(MyBlendStateManager.BlendAlphaPremult);
+        rc.SetBlendState(MyBlendStateManager.BlendAdditive);
         rc.SetDepthStencilState(MyDepthStencilStateManager.IgnoreDepthStencil);
         rc.DeviceContext.PixelShader.SetConstantBuffer(CbSlot, null);
         rc.DeviceContext.PixelShader.SetShaderResource(0, s_overlaySrv);
