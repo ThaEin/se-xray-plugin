@@ -490,16 +490,17 @@ float4 __pixel_shader(PostprocessVertex input) : SV_Target0
     base = lerp(luma.xxx, base, lerp(0.35, 1.0, fade));
 
     // Scanner wave: the ore rests at 35% brightness; a wave travelling out
-    // from every active detector restores it. The leading edge is softened
-    // over a few metres and the tail fades to exactly zero over `trail`
-    // metres, so the wrap to the next pulse leaves no visible pop.
+    // from every active detector restores it. Each point receives a pulse
+    // every `period` seconds, delayed by its distance to the detector, so the
+    // tail is never cut by a global phase wrap: the previous pulse finishes
+    // on its own while the next one is already on its way.
     float sourceCount = WaveParams.x;
     float period = max(WaveParams.y, 0.5);
-    float speed = WaveParams.z;
+    float speed = max(WaveParams.z, 1.0);
     float trail = max(WaveParams.w, 1.0);
-    float phase = fmod(time, period);
-    float radius = phase * speed;
     float frontSoftness = 16.0;
+    float softTime = frontSoftness / speed;
+    float trailTime = trail / speed;
 
     float wave = 0.0;
     if (sourceCount > 0.5)
@@ -507,18 +508,20 @@ float4 __pixel_shader(PostprocessVertex input) : SV_Target0
         int count = (int)sourceCount;
         for (int i = 0; i < count; i++)
         {
-            float behind = radius - distance(absoluteWorld, Sources[i].xyz);
-            float front = smoothstep(-frontSoftness, frontSoftness, behind);
-            float tail = 1.0 - smoothstep(0.0, trail, behind);
-            wave = max(wave, front * tail);
+            float age = time - distance(absoluteWorld, Sources[i].xyz) / speed;
+            float local = fmod(age, period);
+            float rise = smoothstep(0.0, 2.0 * softTime, local);
+            float tail = 1.0 - smoothstep(0.0, trailTime, local);
+            wave = max(wave, rise * tail);
         }
     }
     else
     {
-        float behind = radius - distance(absoluteWorld, CameraPosition.xyz);
-        float front = smoothstep(-frontSoftness, frontSoftness, behind);
-        float tail = 1.0 - smoothstep(0.0, trail, behind);
-        wave = front * tail;
+        float age = time - distance(absoluteWorld, CameraPosition.xyz) / speed;
+        float local = fmod(age, period);
+        float rise = smoothstep(0.0, 2.0 * softTime, local);
+        float tail = 1.0 - smoothstep(0.0, trailTime, local);
+        wave = rise * tail;
     }
 
     float3 tone = base * (0.45 + 0.9 * grainValue) * (0.55 + 0.75 * thickness);

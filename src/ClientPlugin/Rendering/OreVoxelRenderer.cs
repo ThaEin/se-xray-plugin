@@ -571,7 +571,7 @@ public static class OreVoxelRenderer
         float* sources = constants.Sources;
         Vector3D[] detectors = scene.Detectors;
         int detectorCount = Math.Min(detectors.Length, OreVoxelScene.MaxDetectors);
-        constants.WaveParams = new Vector4(detectorCount, 7f, 60f, 180f);
+        constants.WaveParams = new Vector4(detectorCount, 11f, 60f, 180f);
 
         for (int i = 0; i < detectorCount; i++)
         {
