@@ -50,8 +50,7 @@ public static class OreVoxelRenderer
         public Vector4 InvView3;
         public Vector4 Params; // x = cell count, y = version, z = time, w = alpha
         public Vector4 ScreenRect; // min uv, max uv of all cells on screen
-        public fixed uint TileMaskLow[TileCount]; // cells 0..31 per screen tile
-        public fixed uint TileMaskHigh[TileCount]; // cells 32..63 per screen tile
+        public fixed uint TileMasks[TileCount * 2]; // interleaved low/high per tile
         public fixed float Spheres[MaxCells * 4]; // camera-relative center + radius
         public fixed float Cells[MaxCells * 20];
         public fixed float Palette[OreVoxelScene.PaletteSize * 4];
@@ -252,8 +251,7 @@ public static class OreVoxelRenderer
         Matrix viewProjection = matrices.ViewProjectionAt0;
         Vector3D camera = matrices.CameraPosition;
 
-        fixed (uint* low = constants.TileMaskLow)
-        fixed (uint* high = constants.TileMaskHigh)
+        fixed (uint* masks = constants.TileMasks)
         {
         for (int i = 0; i < scene.Cells.Length; i++)
         {
@@ -297,14 +295,14 @@ public static class OreVoxelRenderer
                 continue;
 
             uint bit = 1u << (i & 31);
-            uint* mask = i < 32 ? low : high;
+            int slot = i < 32 ? 0 : 1;
 
             if (anyBehind)
             {
                 // Near-plane straddler: mark every tile, the sphere test in the
                 // shader still rejects most pixels.
                 for (int tile = 0; tile < TileCount; tile++)
-                    mask[tile] |= bit;
+                    masks[tile * 2 + slot] |= bit;
                 continue;
             }
 
@@ -315,9 +313,11 @@ public static class OreVoxelRenderer
 
             for (int ty = tileY0; ty <= tileY1; ty++)
             {
-                uint* row = mask + ty * TileGrid;
                 for (int tx = tileX0; tx <= tileX1; tx++)
-                    row[tx] |= bit;
+                {
+                    int tile = ty * TileGrid + tx;
+                    masks[tile * 2 + slot] |= bit;
+                }
             }
         }
         }

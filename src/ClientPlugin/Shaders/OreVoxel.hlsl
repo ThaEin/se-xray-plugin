@@ -26,8 +26,10 @@ cbuffer OreVoxelConstants : register(b8)
     float4x4 InvView;    // transposed the same way as the game matrices
     float4   Params;     // x = cell count, y = version, z = time, w = alpha
     float4   ScreenRect; // min uv, max uv covered by the detector cells
-    uint     TileMaskLow[1024];  // per 32x32 screen tile: cells 0..31
-    uint     TileMaskHigh[1024]; // per 32x32 screen tile: cells 32..63
+    // Two screen tiles per element: (cells 0..31 of tile 0, cells 32..63 of
+    // tile 0, cells 0..31 of tile 1, cells 32..63 of tile 1). uint4 elements
+    // keep the constant-buffer packing at 16 bytes and match the C# layout.
+    uint4    TileMasks[512];
     float4   Spheres[64]; // xyz = camera-relative cell center, w = bounding radius
     OreCell  Cells[64];
     float4   Palette[256];
@@ -238,8 +240,20 @@ float4 __pixel_shader(PostprocessVertex input) : SV_Target0
     // most of the screen costs two constant-buffer reads.
     int2 tile = clamp((int2)(input.uv * 32.0), int2(0, 0), int2(31, 31));
     int tileIndex = tile.y * 32 + tile.x;
-    uint low = TileMaskLow[tileIndex];
-    uint high = TileMaskHigh[tileIndex];
+    uint4 group = TileMasks[tileIndex >> 1];
+    uint low;
+    uint high;
+    if ((tileIndex & 1) == 0)
+    {
+        low = group.x;
+        high = group.y;
+    }
+    else
+    {
+        low = group.z;
+        high = group.w;
+    }
+
     if ((low | high) == 0)
     {
         discard;
