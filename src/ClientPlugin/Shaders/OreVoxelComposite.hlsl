@@ -87,5 +87,8 @@ float4 __pixel_shader(PostprocessVertex input) : SV_Target0
     // Soft halo around the bright cores.
     color += blurred.rgb * 0.6;
 
+    // Slightly more transparent overall.
+    color *= 0.85;
+
     return float4(color, 1.0);
 }

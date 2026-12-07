@@ -469,7 +469,7 @@ float4 __pixel_shader(PostprocessVertex input) : SV_Target0
     float width = max(WaveParams.w, 1.0);
     float phase = fmod(time, period);
     float radius = phase * speed;
-    float decay = exp(-phase / 2.5);
+    float decay = exp(-phase / 5.0);
 
     float wave = 0.0;
     if (sourceCount > 0.5)
