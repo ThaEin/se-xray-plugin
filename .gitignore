@@ -1,6 +1,10 @@
 *
 !.gitignore
 !plugin.xml
+!README.md
+
+!doc/
+!doc/**
 
 !src/
 !src/**
