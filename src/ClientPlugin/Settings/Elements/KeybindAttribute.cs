@@ -8,6 +8,7 @@ using SeXray.Settings.Tools;
 using VRage;
 using VRage.Game;
 using VRage.Input;
+using VRage.ModAPI;
 using VRage.Utils;
 using VRageMath;
 
@@ -21,6 +22,9 @@ internal class KeybindAttribute : Attribute, IElement
 
     private Func<Binding> propertyGetter;
     private Action<Binding> propertySetter;
+    private MyGuiControlCheckbox ctrlCheckbox;
+    private MyGuiControlCheckbox altCheckbox;
+    private MyGuiControlCheckbox shiftCheckbox;
 
     public KeybindAttribute(string label = null, string description = null, string enabledBy = null)
     {
@@ -50,6 +54,10 @@ internal class KeybindAttribute : Attribute, IElement
         var alt = new MyGuiControlCheckbox(isChecked: binding.Alt, toolTip: "Alt");
         var shift = new MyGuiControlCheckbox(isChecked: binding.Shift, toolTip: "Shift");
 
+        ctrlCheckbox = ctrl;
+        altCheckbox = alt;
+        shiftCheckbox = shift;
+
         ctrl.IsCheckedChanged += (cb) =>
         {
             var b = this.propertyGetter();
@@ -76,7 +84,8 @@ internal class KeybindAttribute : Attribute, IElement
             MyStringId.GetOrCompute(name),
             MyGuiControlTypeEnum.General,
             null,
-            binding.Key
+            binding.Key,
+            keyModifiers: ToModifiers(binding)
         );
 
         StringBuilder output = null;
@@ -179,9 +188,20 @@ internal class KeybindAttribute : Attribute, IElement
         var userData = (ControlButtonData)button.UserData;
         userData.Control.AppendBoundButtonNames(ref output, userData.Device);
 
+        // The vanilla assign-key dialog stores the key and the pressed modifiers separately.
+        // Reading only the key would silently drop Ctrl/Alt/Shift chosen while assigning.
+        var modifiers = userData.Control.GetKeyboardModifier();
+
         var binding = propertyGetter();
         binding.Key = userData.Control.GetKeyboardControl();
+        binding.Ctrl = HasCtrl(modifiers);
+        binding.Alt = HasAlt(modifiers);
+        binding.Shift = HasShift(modifiers);
         propertySetter(binding);
+
+        SetChecked(ctrlCheckbox, binding.Ctrl);
+        SetChecked(altCheckbox, binding.Alt);
+        SetChecked(shiftCheckbox, binding.Shift);
 
         MyControl.AppendUnknownTextIfNeeded(
             ref output,
@@ -190,4 +210,45 @@ internal class KeybindAttribute : Attribute, IElement
         button.Text = output.ToString();
         output.Clear();
     }
+
+    private static void SetChecked(MyGuiControlCheckbox checkbox, bool value)
+    {
+        if (checkbox != null && checkbox.IsChecked != value)
+            checkbox.IsChecked = value;
+    }
+
+    private static MyKeyboardModifiers ToModifiers(Binding binding)
+    {
+        var modifiers = MyKeyboardModifiers.None;
+        if (binding.Ctrl)
+            modifiers |= MyKeyboardModifiers.Control;
+        if (binding.Alt)
+            modifiers |= MyKeyboardModifiers.Alt;
+        if (binding.Shift)
+            modifiers |= MyKeyboardModifiers.Shift;
+        return modifiers;
+    }
+
+    private static bool HasCtrl(MyKeyboardModifiers modifiers) =>
+        (modifiers
+            & (
+                MyKeyboardModifiers.Control
+                | MyKeyboardModifiers.LeftControl
+                | MyKeyboardModifiers.RightControl
+            )
+        ) != 0;
+
+    private static bool HasAlt(MyKeyboardModifiers modifiers) =>
+        (modifiers
+            & (MyKeyboardModifiers.Alt | MyKeyboardModifiers.LeftAlt | MyKeyboardModifiers.RightAlt)
+        ) != 0;
+
+    private static bool HasShift(MyKeyboardModifiers modifiers) =>
+        (modifiers
+            & (
+                MyKeyboardModifiers.Shift
+                | MyKeyboardModifiers.LeftShift
+                | MyKeyboardModifiers.RightShift
+            )
+        ) != 0;
 }
