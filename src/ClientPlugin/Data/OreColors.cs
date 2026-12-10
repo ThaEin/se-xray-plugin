@@ -13,19 +13,24 @@ internal static class OreColors
 {
     public static readonly Vector4 Fallback = Parse("#888888");
 
+    // The metallic ores have no color of their own, so their hues are chosen
+    // for separation instead: the additive overlay turns every near-white
+    // palette entry into the same pale cloud. Spacing the hues around the
+    // wheel, and keeping the neutrals at different brightnesses, is what makes
+    // magnesium, silicon, silver, platinum and ice readable next to each other.
     private static readonly Dictionary<string, Vector4> ByOre = new(StringComparer.OrdinalIgnoreCase)
     {
-        ["Iron"] = Parse("#C0703C"),
-        ["Cobalt"] = Parse("#2D5BD0"),
-        ["Nickel"] = Parse("#9BBF4A"),
-        ["Silicon"] = Parse("#B9C2C9"),
-        ["Gold"] = Parse("#D4AF37"),
-        ["Silver"] = Parse("#C8C8C8"),
-        ["Platinum"] = Parse("#B9A7C9"),
-        ["Uranium"] = Parse("#3FBF5F"),
-        ["Magnesium"] = Parse("#D0D0D0"),
-        ["Ice"] = Parse("#9FD8F0"),
-        ["Stone"] = Parse("#888888"),
+        ["Iron"] = Parse("#C0562B"),
+        ["Cobalt"] = Parse("#2F4FD8"),
+        ["Nickel"] = Parse("#9DBF2E"),
+        ["Silicon"] = Parse("#17A88F"),
+        ["Gold"] = Parse("#D8A21E"),
+        ["Silver"] = Parse("#8FA3B8"),
+        ["Platinum"] = Parse("#8E5CF0"),
+        ["Uranium"] = Parse("#3FD24A"),
+        ["Magnesium"] = Parse("#E060B0"),
+        ["Ice"] = Parse("#52C8F0"),
+        ["Stone"] = Parse("#6F6F6F"),
     };
 
     public static Vector4 For(MyVoxelMaterialDefinition material)
