@@ -32,6 +32,7 @@ public static class OreVoxelPublisher
     private static readonly List<Group> Selected = new(MaxCells);
     private static readonly List<CachedCell> Included = new(MaxCells);
     private static readonly List<CellKey> ToRemove = new(16);
+    private static readonly List<long> ToRemoveMaps = new(16);
     private static readonly Dictionary<long, MyVoxelBase> SubscribedMaps = new();
     private static readonly HashSet<long> DirtyMaps = new();
     private static readonly HashSet<long> DetectorIds = new();
@@ -72,6 +73,7 @@ public static class OreVoxelPublisher
             return;
         }
 
+        PruneSubscribedMaps();
         InvalidateDirtyMaps();
         CollectGroups(markers);
         SelectNearestCells();
@@ -118,8 +120,14 @@ public static class OreVoxelPublisher
                 DetectorIds.Add(marker.DetectorId);
 
             var key = new CellKey(marker.VoxelMap.EntityId, marker.CellCoord);
-            if (!Groups.TryGetValue(key, out var group))
+            if (!Groups.TryGetValue(key, out var group) || !ReferenceEquals(group.Map, marker.VoxelMap))
             {
+                // Loading a save in the same process restores entity ids but
+                // creates new voxel map objects, so a group kept from the
+                // previous session would still point at a closed map and never
+                // see its terrain changes. Rebuild it from the current object.
+                Groups.Remove(key);
+                Cache.Remove(key);
                 group = new Group(key, marker.VoxelMap);
                 Groups.Add(key, group);
                 EnsureSubscribed(marker.VoxelMap);
@@ -407,11 +415,45 @@ public static class OreVoxelPublisher
 
     private static void EnsureSubscribed(MyVoxelBase map)
     {
-        if (SubscribedMaps.ContainsKey(map.EntityId))
-            return;
+        if (SubscribedMaps.TryGetValue(map.EntityId, out var subscribed))
+        {
+            if (ReferenceEquals(subscribed, map))
+                return;
+
+            // Entity ids come from the save, so after a world reload the
+            // dictionary may still hold the previous session's object. Its
+            // events were dropped together with that session, so the new
+            // object has to be subscribed instead.
+            if (subscribed != null)
+                subscribed.RangeChanged -= OnRangeChanged;
+            SubscribedMaps.Remove(map.EntityId);
+        }
 
         SubscribedMaps.Add(map.EntityId, map);
         map.RangeChanged += OnRangeChanged;
+    }
+
+    // Closed maps keep their storages alive through the dictionary otherwise;
+    // they are also the entries that block re-subscription after a world reload.
+    private static void PruneSubscribedMaps()
+    {
+        if (SubscribedMaps.Count == 0)
+            return;
+
+        ToRemoveMaps.Clear();
+        foreach (var pair in SubscribedMaps)
+        {
+            var map = pair.Value;
+            if (map == null || map.Closed || map.MarkedForClose)
+                ToRemoveMaps.Add(pair.Key);
+        }
+
+        foreach (long id in ToRemoveMaps)
+        {
+            if (SubscribedMaps.TryGetValue(id, out var map) && map != null)
+                map.RangeChanged -= OnRangeChanged;
+            SubscribedMaps.Remove(id);
+        }
     }
 
     private static void OnRangeChanged(
