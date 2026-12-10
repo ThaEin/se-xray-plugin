@@ -17,6 +17,13 @@
     <Description>Client-side visualization of ore deposits known to the vanilla HUD.
 It never reveals more than the player's own ore detectors have already scanned.</Description>
 
+    <!-- The overlay draws through the game's D3D11 render passes, so it only
+         applies to the Windows game. Only the Interim (.NET 10) host has been
+         tested so far; add CLR once Legacy.exe works, and Mono with Proton once
+         the Wine host does. -->
+    <Runtimes>CoreCLR</Runtimes>
+    <Platforms>Windows</Platforms>
+
     <!-- Only sources in these directories are compiled by Pulsar. -->
     <SourceDirectories>
         <Directory>src/ClientPlugin</Directory>

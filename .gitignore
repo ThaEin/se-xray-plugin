@@ -2,6 +2,7 @@
 !.gitignore
 !plugin.xml
 !README.md
+!LICENSE
 
 !doc/
 !doc/**
