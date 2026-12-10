@@ -4,6 +4,9 @@
     <!-- The ID of the plugin, never change this -->
     <Id>F6F76830-0E8B-420F-9C3D-3EAE50FE37C0</Id>
 
+    <!-- GitHub repository ID -->
+    <RepoId>ThaEin/se-x-ray-plugin</RepoId>
+
     <!-- The name of the plugin that appears in the plugin list -->
     <FriendlyName>SeXray</FriendlyName>
 
@@ -26,7 +29,9 @@ It never reveals more than the player's own ore detectors have already scanned.<
     <!-- Translation files loaded with MyTexts.LoadTexts when the settings dialog opens. -->
     <Asset Name="Localization" Path="src/ClientPlugin/Localization" />
 
-    <!-- Local development build; no release commit yet. -->
-    <Commit>TODO</Commit>
+    <!-- The commit whose tree Pulsar downloads and compiles. It cannot name the
+         commit that contains this file, so it trails the release by one commit:
+         bump it to the released commit and push again. -->
+    <Commit>4a709c04912c05a7b61c7c62b8a8124ffe70f5f5</Commit>
 
 </PluginData>
