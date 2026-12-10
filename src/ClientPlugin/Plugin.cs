@@ -1,10 +1,14 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using HarmonyLib;
+using Sandbox.Graphics.GUI;
 using SeXray.Data;
 using SeXray.Input;
+using SeXray.Settings;
+using SeXray.Settings.Layouts;
 using VRage.Plugins;
 using VRage.Utils;
 
@@ -26,6 +30,7 @@ public class Plugin : IPlugin, IHandleInputPlugin
     public static string ShaderFilePath { get; private set; }
 
     private bool updateFailed;
+    private SettingsGenerator settingsGenerator;
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     public void Init(object gameInstance)
@@ -40,6 +45,15 @@ public class Plugin : IPlugin, IHandleInputPlugin
         catch (Exception e)
         {
             MyLog.Default.Error($"{Name}: failed to apply patches: {e}");
+        }
+
+        try
+        {
+            settingsGenerator = new SettingsGenerator();
+        }
+        catch (Exception e)
+        {
+            MyLog.Default.Error($"{Name}: failed to create the settings dialog: {e}");
         }
 
         MyLog.Default.WriteLine($"{Name}: initialized");
@@ -78,6 +92,30 @@ public class Plugin : IPlugin, IHandleInputPlugin
         {
             MyLog.Default.Error($"{Name}: input handling failed: {e}");
         }
+    }
+
+    // Pulsar calls this when the player opens the plugin's settings, in the game thread.
+    // ReSharper disable once UnusedMember.Global
+    public void OpenConfigDialog()
+    {
+        if (settingsGenerator == null)
+            settingsGenerator = new SettingsGenerator();
+
+        // Reload the .resx strings: a language change calls MyTexts.Clear(),
+        // which drops the strings this plugin registered earlier.
+        Localization.Reload();
+        settingsGenerator.SetLayout<Simple>();
+        MyGuiSandbox.AddScreen(settingsGenerator.Dialog);
+    }
+
+    // Called by Pulsar with all named assets, before Init.
+    // ReSharper disable once UnusedMember.Global
+    public void LoadAssets(IReadOnlyDictionary<string, string> assets)
+    {
+        if (assets != null && assets.TryGetValue("Localization", out var folder))
+            Localization.SetFolder(folder);
+        else
+            MyLog.Default.Warning($"{Name}: localization asset folder not found");
     }
 
     // Called by Pulsar with the folder the plugin's asset files were copied into.

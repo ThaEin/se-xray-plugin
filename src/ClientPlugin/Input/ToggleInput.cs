@@ -1,10 +1,13 @@
+using Sandbox.Game.Gui;
+using Sandbox.Graphics.GUI;
 using VRage.Input;
 using VRage.Utils;
 
 namespace SeXray.Input;
 
 /// <summary>
-/// Ctrl+X toggles only the overlay drawn by this plugin. Vanilla HUD labels are untouched.
+/// The configured key combination toggles only the overlay drawn by this plugin.
+/// Vanilla HUD labels are untouched.
 /// </summary>
 public static class ToggleInput
 {
@@ -14,13 +17,23 @@ public static class ToggleInput
     public static void HandleInput()
     {
         var input = MyInput.Static;
-        if (input == null)
+        if (input == null || !GameplayHasFocus())
             return;
 
-        if (!input.IsAnyCtrlKeyPressed() || !input.IsNewKeyPressed(MyKeys.X))
+        if (!Config.Current.ToggleOverlay.HasPressed(input))
             return;
 
         Enabled = !Enabled;
-        MyLog.Default.WriteLine($"{Plugin.Name}: overlay {(Enabled ? "on" : "off")}");
+        MyLog.Default.WriteLine(
+            $"{Plugin.Name}: overlay {(Enabled ? "on" : "off")} "
+            + $"({Config.Current.ToggleOverlay})"
+        );
+    }
+
+    // Do not toggle from dialog screens, the chat, or the main menu.
+    private static bool GameplayHasFocus()
+    {
+        var focused = MyScreenManager.LastScreenWithFocus;
+        return focused == null || focused == MyGuiScreenGamePlay.Static;
     }
 }

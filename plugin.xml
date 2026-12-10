@@ -23,6 +23,9 @@ It never reveals more than the player's own ore detectors have already scanned.<
          The reserved asset name "AssetFolder" makes Pulsar call LoadAssets(string). -->
     <Asset Name="AssetFolder" Path="src/ClientPlugin/Shaders" />
 
+    <!-- Translation files loaded with MyTexts.LoadTexts when the settings dialog opens. -->
+    <Asset Name="Localization" Path="src/ClientPlugin/Localization" />
+
     <!-- Local development build; no release commit yet. -->
     <Commit>TODO</Commit>
 
