@@ -5,7 +5,7 @@
     <Id>F6F76830-0E8B-420F-9C3D-3EAE50FE37C0</Id>
 
     <!-- GitHub repository ID -->
-    <RepoId>ThaEin/se-x-ray-plugin</RepoId>
+    <RepoId>ThaEin/se-xray-plugin</RepoId>
 
     <!-- The name of the plugin that appears in the plugin list -->
     <FriendlyName>SeXray</FriendlyName>
