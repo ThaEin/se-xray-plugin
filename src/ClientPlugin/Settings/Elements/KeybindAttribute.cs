@@ -10,7 +10,6 @@ using VRage.Game;
 using VRage.Input;
 using VRage.ModAPI;
 using VRage.Utils;
-using VRageMath;
 
 namespace SeXray.Settings.Elements;
 
@@ -22,9 +21,6 @@ internal class KeybindAttribute : Attribute, IElement
 
     private Func<Binding> propertyGetter;
     private Action<Binding> propertySetter;
-    private MyGuiControlCheckbox ctrlCheckbox;
-    private MyGuiControlCheckbox altCheckbox;
-    private MyGuiControlCheckbox shiftCheckbox;
 
     public KeybindAttribute(string label = null, string description = null, string enabledBy = null)
     {
@@ -49,35 +45,6 @@ internal class KeybindAttribute : Attribute, IElement
         var description = Description != null ? Localization.Get(Description) : null;
 
         var label = new MyGuiControlLabel(text: labelText);
-
-        var ctrl = new MyGuiControlCheckbox(isChecked: binding.Ctrl, toolTip: "Ctrl");
-        var alt = new MyGuiControlCheckbox(isChecked: binding.Alt, toolTip: "Alt");
-        var shift = new MyGuiControlCheckbox(isChecked: binding.Shift, toolTip: "Shift");
-
-        ctrlCheckbox = ctrl;
-        altCheckbox = alt;
-        shiftCheckbox = shift;
-
-        ctrl.IsCheckedChanged += (cb) =>
-        {
-            var b = this.propertyGetter();
-            b.Ctrl = cb.IsChecked;
-            this.propertySetter(b);
-        };
-
-        alt.IsCheckedChanged += (cb) =>
-        {
-            var b = this.propertyGetter();
-            b.Alt = cb.IsChecked;
-            this.propertySetter(b);
-        };
-
-        shift.IsCheckedChanged += (cb) =>
-        {
-            var b = this.propertyGetter();
-            b.Shift = cb.IsChecked;
-            this.propertySetter(b);
-        };
 
         var control = new MyControl(
             MyStringId.GetOrCompute($"{name.Replace(" ", "")}Keybind"),
@@ -110,9 +77,6 @@ internal class KeybindAttribute : Attribute, IElement
         {
             new Control(label, minWidth: Control.LabelMinWidth),
             new Control(button),
-            new Control(ctrl, offset: new Vector2(0f, -0.0025f)),
-            new Control(alt, offset: new Vector2(0f, -0.0025f)),
-            new Control(shift, offset: new Vector2(0f, -0.0025f)),
         };
     }
 
@@ -199,22 +163,12 @@ internal class KeybindAttribute : Attribute, IElement
         binding.Shift = HasShift(modifiers);
         propertySetter(binding);
 
-        SetChecked(ctrlCheckbox, binding.Ctrl);
-        SetChecked(altCheckbox, binding.Alt);
-        SetChecked(shiftCheckbox, binding.Shift);
-
         MyControl.AppendUnknownTextIfNeeded(
             ref output,
             MyTexts.GetString(MyCommonTexts.UnknownControl_None)
         );
         button.Text = output.ToString();
         output.Clear();
-    }
-
-    private static void SetChecked(MyGuiControlCheckbox checkbox, bool value)
-    {
-        if (checkbox != null && checkbox.IsChecked != value)
-            checkbox.IsChecked = value;
     }
 
     private static MyKeyboardModifiers ToModifiers(Binding binding)
