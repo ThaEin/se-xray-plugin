@@ -25,16 +25,21 @@ public static class OreVoxelPublisher
     private const int UpdateIntervalMs = 100;
     private const int ExtractionBudgetMs = 8;
 
+    // Terrain edits are reported by voxel coordinate; anything beyond this is
+    // clamped so a bogus range cannot make the dirty test walk a huge box.
+    private const int MaxDirtyCellCoord = 1 << 20;
+
     private static readonly Stopwatch Timer = Stopwatch.StartNew();
     private static readonly Dictionary<CellKey, Group> Groups = new();
     private static readonly Dictionary<CellKey, CachedCell> Cache = new();
     private static readonly List<Group> Candidates = new(MaxCells);
     private static readonly List<Group> Selected = new(MaxCells);
+    private static readonly List<Group> Pending = new(MaxCells);
     private static readonly List<CachedCell> Included = new(MaxCells);
     private static readonly List<CellKey> ToRemove = new(16);
     private static readonly List<long> ToRemoveMaps = new(16);
     private static readonly Dictionary<long, MyVoxelBase> SubscribedMaps = new();
-    private static readonly HashSet<long> DirtyMaps = new();
+    private static readonly Dictionary<long, DirtyRange> DirtyRanges = new();
     private static readonly HashSet<long> DetectorIds = new();
     private static readonly object DirtyLock = new();
 
@@ -44,8 +49,10 @@ public static class OreVoxelPublisher
     private static bool s_paletteDirty;
 
     private static CachedCell[] s_lastSequence = Array.Empty<CachedCell>();
+    private static int[] s_lastVersions = Array.Empty<int>();
     private static byte[] s_lastVoxels = Array.Empty<byte>();
     private static int s_version;
+    private static int s_structureVersion;
     private static long s_lastUpdateMs = -1000;
     private static string s_lastLog;
 
@@ -74,7 +81,7 @@ public static class OreVoxelPublisher
         }
 
         PruneSubscribedMaps();
-        InvalidateDirtyMaps();
+        ApplyDirtyRanges();
         CollectGroups(markers);
         SelectNearestCells();
         PruneCache();
@@ -88,8 +95,10 @@ public static class OreVoxelPublisher
         Cache.Clear();
         Groups.Clear();
         s_lastSequence = Array.Empty<CachedCell>();
+        s_lastVersions = Array.Empty<int>();
         s_lastVoxels = Array.Empty<byte>();
         s_version = 0;
+        s_structureVersion = 0;
         s_lastLog = null;
         s_lastUpdateMs = -1000;
 
@@ -98,7 +107,7 @@ public static class OreVoxelPublisher
         SubscribedMaps.Clear();
 
         lock (DirtyLock)
-            DirtyMaps.Clear();
+            DirtyRanges.Clear();
     }
 
     private static void CollectGroups(MyHudOreMarkers markers)
@@ -144,20 +153,19 @@ public static class OreVoxelPublisher
                 if (material < 0 || material >= 256)
                     continue;
 
-                if (!group.Materials[material])
+                if (group.Materials[material])
+                    continue;
+
+                group.Materials[material] = true;
+
+                if (!group.HasRepresentative)
                 {
-                    group.Materials[material] = true;
                     data.ComputeWorldPosition(marker.VoxelMap, out Vector3D worldPosition);
-                    group.MarkerPositions[material] = worldPosition;
-
-                    if (!group.HasRepresentative)
-                    {
-                        group.Representative = worldPosition;
-                        group.HasRepresentative = true;
-                    }
-
-                    RegisterPalette(data.Material);
+                    group.Representative = worldPosition;
+                    group.HasRepresentative = true;
                 }
+
+                RegisterPalette(data.Material);
             }
         }
 
@@ -227,18 +235,33 @@ public static class OreVoxelPublisher
 
     private static void ExtractSelected()
     {
-        long start = Timer.ElapsedMilliseconds;
+        Pending.Clear();
 
         for (int i = 0; i < Selected.Count; i++)
         {
-            var group = Selected[i];
-
-            if (Cache.TryGetValue(group.Key, out var cached) && cached.Matches(group))
+            Group group = Selected[i];
+            if (Cache.TryGetValue(group.Key, out CachedCell cached) && cached.Matches(group))
                 continue;
 
+            Pending.Add(group);
+        }
+
+        if (Pending.Count == 0)
+            return;
+
+        // The nearest cells are the ones the player is looking at, so they are
+        // refreshed first when an edit invalidates more cells than one update
+        // can re-read. Cells missing from the cache come along for the ride.
+        Pending.Sort(static (a, b) => a.DistanceSq.CompareTo(b.DistanceSq));
+
+        long start = Timer.ElapsedMilliseconds;
+
+        for (int i = 0; i < Pending.Count; i++)
+        {
             if (Timer.ElapsedMilliseconds - start >= ExtractionBudgetMs)
                 break;
 
+            Group group = Pending[i];
             byte[] voxels;
             int voxelCount;
             bool failed = false;
@@ -249,11 +272,9 @@ public static class OreVoxelPublisher
                         group.Map,
                         group.Key.Cell,
                         group.Materials,
-                        group.MarkerPositions,
                         out _,
                         out voxels,
-                        out voxelCount,
-                        out _
+                        out voxelCount
                     ))
                 {
                     voxels = Array.Empty<byte>();
@@ -272,15 +293,27 @@ public static class OreVoxelPublisher
                 );
             }
 
-            Cache[group.Key] = new CachedCell(
-                group.Key,
-                group.Map,
-                group.Materials,
-                voxels,
-                voxelCount,
-                failed,
-                Timer.ElapsedMilliseconds + 2_000
-            );
+            if (Cache.TryGetValue(group.Key, out CachedCell cached))
+            {
+                // The cell keeps its previous voxels until the new ones are in,
+                // so a terrain edit never blanks a cell that is on screen.
+                if (failed)
+                    cached.MarkFailed(Timer.ElapsedMilliseconds + 2_000);
+                else
+                    cached.Apply(group.Materials, voxels, voxelCount);
+            }
+            else
+            {
+                Cache[group.Key] = new CachedCell(
+                    group.Key,
+                    group.Map,
+                    group.Materials,
+                    voxels,
+                    voxelCount,
+                    failed,
+                    Timer.ElapsedMilliseconds + 2_000
+                );
+            }
         }
     }
 
@@ -304,6 +337,7 @@ public static class OreVoxelPublisher
         {
             s_scene = OreVoxelScene.Empty;
             s_lastSequence = Array.Empty<CachedCell>();
+            s_lastVersions = Array.Empty<int>();
             s_lastVoxels = Array.Empty<byte>();
             return;
         }
@@ -326,18 +360,31 @@ public static class OreVoxelPublisher
         for (int i = 0; i < Included.Count; i++)
             OreVoxelExtractor.GetCellView(Included[i].Map, Included[i].Key.Cell, out cells[i]);
 
-        bool sameSequence = SameSequence(Included);
         byte[] voxels;
-        if (sameSequence)
+        int[] changedIndices;
+
+        if (SameSequence(Included))
         {
+            // Same cells in the same order: patch the changed ones in place
+            // instead of rebuilding the whole array.
             voxels = s_lastVoxels;
+            changedIndices = UpdateChangedCells(Included);
+
+            if (changedIndices.Length > 0)
+                s_version++;
         }
         else
         {
             voxels = BuildVoxels(Included);
             s_lastVoxels = voxels;
             s_lastSequence = Included.ToArray();
+            s_lastVersions = new int[Included.Count];
+            for (int i = 0; i < Included.Count; i++)
+                s_lastVersions[i] = Included[i].ContentVersion;
+
+            changedIndices = null;
             s_version++;
+            s_structureVersion++;
         }
 
         var detectors = new Vector3D[DetectorIds.Count];
@@ -354,7 +401,16 @@ public static class OreVoxelPublisher
         if (detectorCount != detectors.Length)
             Array.Resize(ref detectors, detectorCount);
 
-        s_scene = new OreVoxelScene(cells, voxels, detectors, s_palette, s_version, totalVoxels);
+        s_scene = new OreVoxelScene(
+            cells,
+            voxels,
+            detectors,
+            s_palette,
+            s_version,
+            totalVoxels,
+            s_structureVersion,
+            changedIndices
+        );
 
         string summary = $"voxel scene {cells.Length} cells, {totalVoxels} voxels";
         if (summary != s_lastLog)
@@ -376,6 +432,45 @@ public static class OreVoxelPublisher
         }
 
         return true;
+    }
+
+    /// <summary>
+    /// Copies the cells whose content changed since the last publish into
+    /// <see cref="s_lastVoxels"/> and returns their indices, or an empty array
+    /// when nothing changed. Only valid for an unchanged cell sequence.
+    /// </summary>
+    private static int[] UpdateChangedCells(List<CachedCell> included)
+    {
+        int changedCount = 0;
+        for (int i = 0; i < included.Count; i++)
+        {
+            if (included[i].ContentVersion != s_lastVersions[i])
+                changedCount++;
+        }
+
+        if (changedCount == 0)
+            return Array.Empty<int>();
+
+        var changed = new int[changedCount];
+        int index = 0;
+
+        for (int i = 0; i < included.Count; i++)
+        {
+            if (included[i].ContentVersion == s_lastVersions[i])
+                continue;
+
+            s_lastVersions[i] = included[i].ContentVersion;
+            Array.Copy(
+                included[i].Voxels,
+                0,
+                s_lastVoxels,
+                i * OreVoxelScene.VoxelsPerCell,
+                OreVoxelScene.VoxelsPerCell
+            );
+            changed[index++] = i;
+        }
+
+        return changed;
     }
 
     private static byte[] BuildVoxels(List<CachedCell> included)
@@ -463,34 +558,91 @@ public static class OreVoxelPublisher
         MyStorageDataTypeFlags changedData
     )
     {
+        // Storage voxel coordinates to cell coordinates, with one cell of
+        // margin. Only the cells the edit can touch are re-read, so drilling or
+        // replicated edits do not throw away the rest of the map.
+        Vector3I cellMin = ClampCell((min >> OreVoxelExtractor.CellShift) - Vector3I.One);
+        Vector3I cellMax = ClampCell((max >> OreVoxelExtractor.CellShift) + Vector3I.One);
+
         lock (DirtyLock)
-            DirtyMaps.Add(map.EntityId);
+        {
+            if (DirtyRanges.TryGetValue(map.EntityId, out DirtyRange range))
+            {
+                DirtyRanges[map.EntityId] = new DirtyRange(
+                    Vector3I.Min(range.Min, cellMin),
+                    Vector3I.Max(range.Max, cellMax)
+                );
+                return;
+            }
+
+            DirtyRanges.Add(map.EntityId, new DirtyRange(cellMin, cellMax));
+        }
     }
 
-    private static void InvalidateDirtyMaps()
+    private static Vector3I ClampCell(Vector3I cell)
     {
-        if (DirtyMaps.Count == 0)
+        return new Vector3I(
+            Math.Clamp(cell.X, -MaxDirtyCellCoord, MaxDirtyCellCoord),
+            Math.Clamp(cell.Y, -MaxDirtyCellCoord, MaxDirtyCellCoord),
+            Math.Clamp(cell.Z, -MaxDirtyCellCoord, MaxDirtyCellCoord)
+        );
+    }
+
+    /// <summary>
+    /// Marks the cached cells touched by the terrain edits reported since the
+    /// last update. The cells keep their contents until they are re-read, so
+    /// the overlay does not blink while the player is digging.
+    /// </summary>
+    private static void ApplyDirtyRanges()
+    {
+        if (DirtyRanges.Count == 0)
             return;
 
-        var dirty = new List<long>();
+        List<KeyValuePair<long, DirtyRange>> ranges;
         lock (DirtyLock)
         {
-            dirty.AddRange(DirtyMaps);
-            DirtyMaps.Clear();
+            if (DirtyRanges.Count == 0)
+                return;
+
+            ranges = new List<KeyValuePair<long, DirtyRange>>(DirtyRanges);
+            DirtyRanges.Clear();
         }
 
-        if (dirty.Count == 0)
-            return;
-
-        ToRemove.Clear();
-        foreach (var key in Cache.Keys)
+        foreach (KeyValuePair<long, DirtyRange> range in ranges)
         {
-            if (dirty.Contains(key.VoxelId))
-                ToRemove.Add(key);
-        }
+            foreach (CachedCell cached in Cache.Values)
+            {
+                if (cached.Key.VoxelId != range.Key)
+                    continue;
 
-        foreach (var key in ToRemove)
-            Cache.Remove(key);
+                if (!IsCellInside(cached.Key.Cell, range.Value))
+                    continue;
+
+                cached.Dirty = true;
+            }
+        }
+    }
+
+    private static bool IsCellInside(Vector3I cell, DirtyRange range)
+    {
+        return cell.X >= range.Min.X
+            && cell.X <= range.Max.X
+            && cell.Y >= range.Min.Y
+            && cell.Y <= range.Max.Y
+            && cell.Z >= range.Min.Z
+            && cell.Z <= range.Max.Z;
+    }
+
+    private readonly struct DirtyRange
+    {
+        public readonly Vector3I Min;
+        public readonly Vector3I Max;
+
+        public DirtyRange(Vector3I min, Vector3I max)
+        {
+            Min = min;
+            Max = max;
+        }
     }
 
     private readonly struct CellKey : IEquatable<CellKey>, IComparable<CellKey>
@@ -529,7 +681,6 @@ public static class OreVoxelPublisher
         public readonly CellKey Key;
         public readonly MyVoxelBase Map;
         public readonly bool[] Materials = new bool[256];
-        public readonly Vector3D[] MarkerPositions = new Vector3D[256];
         public bool Seen;
         public bool HasRepresentative;
         public Vector3D Representative;
@@ -544,13 +695,21 @@ public static class OreVoxelPublisher
 
     private sealed class CachedCell
     {
-        public readonly MyVoxelBase Map;
         public readonly CellKey Key;
-        public readonly bool[] Materials;
-        public readonly byte[] Voxels;
-        public readonly int VoxelCount;
-        public readonly bool Failed;
-        public readonly long RetryAtMs;
+        public readonly MyVoxelBase Map;
+
+        // Contents are replaced only once the new grid has been read, which is
+        // what keeps a cell on screen while it is being re-extracted.
+        public byte[] Voxels;
+        public int VoxelCount;
+        public bool[] Materials;
+        public bool Dirty;
+        public bool Failed;
+        public long RetryAtMs;
+
+        // Bumped on every successful extraction, so the publisher can rebuild
+        // and upload only the cells that actually changed.
+        public int ContentVersion;
 
         public CachedCell(
             CellKey key,
@@ -569,6 +728,7 @@ public static class OreVoxelPublisher
             VoxelCount = voxelCount;
             Failed = failed;
             RetryAtMs = retryAtMs;
+            ContentVersion = failed ? 0 : 1;
         }
 
         public bool Matches(Group group)
@@ -582,11 +742,32 @@ public static class OreVoxelPublisher
                     return false;
             }
 
-            // A transient storage failure is retried after a short delay.
-            if (Failed && Timer.ElapsedMilliseconds < RetryAtMs)
+            if (Dirty)
+                return false;
+
+            if (!Failed)
                 return true;
 
-            return !Failed;
+            // A transient storage failure is retried after a short delay.
+            return Timer.ElapsedMilliseconds < RetryAtMs;
+        }
+
+        public void Apply(bool[] materials, byte[] voxels, int voxelCount)
+        {
+            Materials = (bool[])materials.Clone();
+            Voxels = voxels;
+            VoxelCount = voxelCount;
+            Dirty = false;
+            Failed = false;
+            RetryAtMs = 0;
+            ContentVersion++;
+        }
+
+        public void MarkFailed(long retryAtMs)
+        {
+            Dirty = false;
+            Failed = true;
+            RetryAtMs = retryAtMs;
         }
     }
 }

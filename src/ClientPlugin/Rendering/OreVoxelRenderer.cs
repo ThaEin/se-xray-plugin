@@ -88,6 +88,9 @@ public static class OreVoxelRenderer
     private static ShaderResourceView s_srv;
     private static byte[] s_uploadBuffer;
     private static int s_uploadedVersion = -1;
+    private static int s_uploadedCells;
+    private static int s_uploadedStructureVersion = -1;
+    private static bool s_loggedPartialUpload;
     private static bool s_loggedFirstDraw;
     private static bool s_loggedMask;
     private static bool s_loggedMaskUnavailable;
@@ -139,6 +142,8 @@ public static class OreVoxelRenderer
     {
         DisposeResources();
         s_uploadedVersion = -1;
+        s_uploadedCells = 0;
+        s_uploadedStructureVersion = -1;
     }
 
     public static void Draw(MyRenderContext rc, IRtvBindable destination)
@@ -853,6 +858,20 @@ public static class OreVoxelRenderer
         if (s_uploadedVersion == scene.Version)
             return;
 
+        // A terrain edit changes a few cells of an otherwise unchanged scene:
+        // upload those cells only. Anything structural falls back to the whole
+        // buffer, as does a failed partial upload.
+        if (
+            scene.ChangedIndices != null
+            && s_uploadedStructureVersion == scene.StructureVersion
+            && s_uploadedCells == scene.Cells.Length
+            && UploadChangedCells(rc, scene)
+        )
+        {
+            s_uploadedVersion = scene.Version;
+            return;
+        }
+
         byte[] destination = s_uploadBuffer;
         Array.Clear(destination, 0, destination.Length);
 
@@ -872,11 +891,60 @@ public static class OreVoxelRenderer
         }
 
         s_uploadedVersion = scene.Version;
+        s_uploadedCells = scene.Cells.Length;
+        s_uploadedStructureVersion = scene.StructureVersion;
 
         MyLog.Default.WriteLine(
             $"{Plugin.Name}: voxel buffer upload {scene.Cells.Length} cells, "
                 + $"{scene.TotalVoxels} voxels, version {scene.Version}"
         );
+    }
+
+    private static bool UploadChangedCells(MyRenderContext rc, OreVoxelScene scene)
+    {
+        var handle = GCHandle.Alloc(scene.Voxels, GCHandleType.Pinned);
+        try
+        {
+            IntPtr data = handle.AddrOfPinnedObject();
+
+            foreach (int index in scene.ChangedIndices)
+            {
+                if (index < 0 || index >= scene.Cells.Length)
+                    return false;
+
+                // For a buffer the region bounds are byte offsets into it.
+                int offset = index * OreVoxelScene.VoxelsPerCell;
+                var box = new DataBox(IntPtr.Add(data, offset), 0, 0);
+                var region = new ResourceRegion(
+                    offset,
+                    0,
+                    0,
+                    offset + OreVoxelScene.VoxelsPerCell,
+                    1,
+                    1
+                );
+
+                rc.DeviceContext.UpdateSubresource(box, s_voxelBuffer, 0, region);
+            }
+
+            return true;
+        }
+        catch (Exception e)
+        {
+            if (!s_loggedPartialUpload)
+            {
+                s_loggedPartialUpload = true;
+                MyLog.Default.Warning(
+                    $"{Plugin.Name}: partial voxel upload failed, using full uploads: {e.Message}"
+                );
+            }
+
+            return false;
+        }
+        finally
+        {
+            handle.Free();
+        }
     }
 
     private static void DisposeResources()

@@ -60,16 +60,13 @@ internal static class OreVoxelExtractor
         MyVoxelBase map,
         Vector3I cell,
         bool[] markedMaterials,
-        Vector3D[] markerWorldPositions,
         out OreVoxelCell view,
         out byte[] voxels,
-        out int voxelCount,
-        out double maxCentroidError
+        out int voxelCount
     )
     {
         voxels = Array.Empty<byte>();
         voxelCount = 0;
-        maxCentroidError = 0;
         GetCellView(map, cell, out view);
 
         var storage = map.Storage;
@@ -119,8 +116,6 @@ internal static class OreVoxelExtractor
             return false;
 
         var grid = new byte[OreVoxelScene.VoxelsPerCell];
-        var centroidSums = new Vector3D[256];
-        var centroidCounts = new int[256];
 
         int offsetX = cellMin.X - readMin.X;
         int offsetY = cellMin.Y - readMin.Y;
@@ -169,37 +164,8 @@ internal static class OreVoxelExtractor
 
                     grid[x + row + z * CellSizeVoxels * CellSizeVoxels] = (byte)(material + 1);
                     voxelCount++;
-
-                    if (centroidCounts[material] < int.MaxValue)
-                    {
-                        centroidSums[material] += new Vector3D(
-                            view.WorldOrigin.X + (x + 0.5) * view.BasisX.X
-                                + (y + 0.5) * view.BasisY.X + (z + 0.5) * view.BasisZ.X,
-                            view.WorldOrigin.Y + (x + 0.5) * view.BasisX.Y
-                                + (y + 0.5) * view.BasisY.Y + (z + 0.5) * view.BasisZ.Y,
-                            view.WorldOrigin.Z + (x + 0.5) * view.BasisX.Z
-                                + (y + 0.5) * view.BasisY.Z + (z + 0.5) * view.BasisZ.Z
-                        );
-                        centroidCounts[material]++;
-                    }
                 }
             }
-        }
-
-        for (int material = 0; material < 256; material++)
-        {
-            if (centroidCounts[material] == 0 || !markedMaterials[material])
-                continue;
-
-            Vector3D centroid = centroidSums[material] / centroidCounts[material];
-            double error = (centroid - markerWorldPositions[material]).Length();
-            if (error > maxCentroidError)
-                maxCentroidError = error;
-
-            MyLog.Default.WriteLine(
-                $"{Plugin.Name}: voxel cell {cell} material {material}: "
-                    + $"{centroidCounts[material]} voxels, centroid error {error:F2} m"
-            );
         }
 
         voxels = grid;

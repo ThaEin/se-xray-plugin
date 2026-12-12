@@ -44,7 +44,9 @@ public sealed class OreVoxelScene
         Array.Empty<Vector3D>(),
         DefaultPalette,
         0,
-        0
+        0,
+        0,
+        null
     );
 
     public readonly OreVoxelCell[] Cells;
@@ -54,13 +56,28 @@ public sealed class OreVoxelScene
     public readonly int Version;
     public readonly int TotalVoxels;
 
+    /// <summary>
+    /// Bumped when the set or the order of the cells changes. A partial upload
+    /// is only valid against a version the renderer has seen, because a scene
+    /// can be superseded before it is drawn.
+    /// </summary>
+    public readonly int StructureVersion;
+
+    /// <summary>
+    /// Indices of the cells whose contents changed since the previous version,
+    /// or null when the whole buffer was rebuilt and has to be uploaded again.
+    /// </summary>
+    public readonly int[] ChangedIndices;
+
     public OreVoxelScene(
         OreVoxelCell[] cells,
         byte[] voxels,
         Vector3D[] detectors,
         Vector4[] palette,
         int version,
-        int totalVoxels
+        int totalVoxels,
+        int structureVersion,
+        int[] changedIndices
     )
     {
         Cells = cells;
@@ -69,6 +86,8 @@ public sealed class OreVoxelScene
         Palette = palette;
         Version = version;
         TotalVoxels = totalVoxels;
+        StructureVersion = structureVersion;
+        ChangedIndices = changedIndices;
     }
 
     public bool IsEmpty => Cells.Length == 0 || TotalVoxels == 0;
