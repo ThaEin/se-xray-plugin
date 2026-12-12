@@ -17,7 +17,8 @@ namespace SeXray.Patches;
 ///
 /// The depth-stencil state is set inside the pass, and that call site is
 /// inlined by the JIT, so patching MyRenderContext.SetDepthStencilState never
-/// sees it. A transpiler rewrites the call in this caller instead.
+/// sees it. A transpiler wraps the call in this caller instead, leaving the
+/// call itself in place for other transpilers that look for it.
 /// </summary>
 [HarmonyPatch(typeof(MyGBufferPass), "RecordCommandsInternal", new[] { typeof(MyRenderableProxy) })]
 internal static class TerrainStencilVoxelPatch
@@ -36,7 +37,7 @@ internal static class TerrainStencilVoxelPatch
         IEnumerable<CodeInstruction> instructions
     )
     {
-        return ReplaceStateCalls(instructions);
+        return WrapStateCalls(instructions, "MyGBufferPass.RecordCommandsInternal");
     }
 
     private static bool IsTerrain(MyMeshDrawTechnique technique)
@@ -46,30 +47,77 @@ internal static class TerrainStencilVoxelPatch
             || technique == MyMeshDrawTechnique.VOXEL_MAP_MULTI;
     }
 
-    internal static IEnumerable<CodeInstruction> ReplaceStateCalls(
-        IEnumerable<CodeInstruction> instructions
+    /// <summary>
+    /// Wraps the state and the reference arguments of every
+    /// <c>SetDepthStencilState(state, 0)</c> call, so the call instruction is
+    /// left untouched. Replacing the call would hide it from other transpilers
+    /// patching the same method, for example CheezecakeSEVR's lens mask.
+    /// </summary>
+    internal static IEnumerable<CodeInstruction> WrapStateCalls(
+        IEnumerable<CodeInstruction> instructions,
+        string site
     )
     {
         MethodInfo setState = AccessTools.Method(
             typeof(MyRenderContext),
             nameof(MyRenderContext.SetDepthStencilState)
         );
-        MethodInfo helper = AccessTools.Method(
+        MethodInfo substitute = AccessTools.Method(
             typeof(TerrainStencil),
-            nameof(TerrainStencil.ApplyDepthStencilState)
+            nameof(TerrainStencil.SubstituteState)
+        );
+        MethodInfo adjustRef = AccessTools.Method(
+            typeof(TerrainStencil),
+            nameof(TerrainStencil.AdjustStencilRef)
         );
 
-        var result = new List<CodeInstruction>(instructions);
-        foreach (CodeInstruction instruction in result)
+        var result = new List<CodeInstruction>();
+        int calls = 0;
+        int wrapped = 0;
+
+        foreach (CodeInstruction instruction in instructions)
         {
-            if (instruction.Calls(setState))
+            if (!instruction.Calls(setState))
             {
-                instruction.opcode = OpCodes.Call;
-                instruction.operand = helper;
+                result.Add(instruction);
+                continue;
             }
+
+            calls++;
+
+            // The arguments are pushed in order: the state, then the reference.
+            // Only a constant zero reference can be redirected; any other value
+            // means someone else is using the stencil here.
+            if (result.Count > 0 && IsZeroReference(result[result.Count - 1]))
+            {
+                result.Insert(
+                    result.Count - 1,
+                    new CodeInstruction(OpCodes.Call, substitute)
+                );
+                result.Add(new CodeInstruction(OpCodes.Call, adjustRef));
+                wrapped++;
+            }
+
+            result.Add(instruction);
         }
 
+        if (calls == 0 || wrapped < calls)
+            TerrainStencil.LogCallSiteNotWrapped(site);
+
         return result;
+    }
+
+    private static bool IsZeroReference(CodeInstruction instruction)
+    {
+        if (instruction.opcode == OpCodes.Ldc_I4_0)
+            return true;
+
+        if (instruction.opcode == OpCodes.Ldc_I4_S && instruction.operand is sbyte small)
+            return small == 0;
+
+        return instruction.opcode == OpCodes.Ldc_I4
+            && instruction.operand is int value
+            && value == 0;
     }
 }
 
@@ -94,7 +142,10 @@ internal static class TerrainStencilModelPatch
         IEnumerable<CodeInstruction> instructions
     )
     {
-        return TerrainStencilVoxelPatch.ReplaceStateCalls(instructions);
+        return TerrainStencilVoxelPatch.WrapStateCalls(
+            instructions,
+            "MyGBufferRenderPass.DrawInstanceLodGroup"
+        );
     }
 }
 
@@ -124,6 +175,9 @@ internal static class TerrainStencilFoliageBeginPatch
         IEnumerable<CodeInstruction> instructions
     )
     {
-        return TerrainStencilVoxelPatch.ReplaceStateCalls(instructions);
+        return TerrainStencilVoxelPatch.WrapStateCalls(
+            instructions,
+            "MyFoliageRenderingPass.Begin"
+        );
     }
 }

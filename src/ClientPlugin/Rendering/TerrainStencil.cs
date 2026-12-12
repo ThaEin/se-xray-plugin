@@ -17,6 +17,11 @@ namespace SeXray.Rendering;
 /// other opaque fragment replaces it with 0. Because the depth test decides
 /// which fragment wins, the final value always describes the closest surface,
 /// regardless of the draw order, and no extra passes or draw calls are needed.
+///
+/// <see cref="MyRenderContext.SetDepthStencilState"/> is inlined by the JIT, so
+/// the call sites in the GBuffer passes are wrapped by a transpiler instead:
+/// it leaves the call in place and substitutes its two arguments, so other
+/// transpilers patching the same methods still find that call.
 /// </summary>
 internal static class TerrainStencil
 {
@@ -29,6 +34,12 @@ internal static class TerrainStencil
 
     [ThreadStatic]
     private static bool t_terrain;
+
+    // Set by SubstituteState and consumed by AdjustStencilRef, which the
+    // transpiler emits immediately after it: the two must agree on whether the
+    // call is being redirected.
+    [ThreadStatic]
+    private static bool t_stateSubstituted;
 
     private static readonly object s_lock = new();
     private static readonly Dictionary<(IDepthStencilState State, bool Terrain), StencilState> s_states =
@@ -83,61 +94,70 @@ internal static class TerrainStencil
     }
 
     /// <summary>
-    /// Replacement for the inlined <c>MyRenderContext.SetDepthStencilState</c>
-    /// call sites in the GBuffer passes. It applies the original state normally
-    /// outside an active scope and a stencil-marking copy inside one.
+    /// First half of a wrapped <c>MyRenderContext.SetDepthStencilState</c> call:
+    /// returns a stencil-enabled copy of the state while a GBuffer pass is being
+    /// recorded, or the original state when the call must be left alone.
     /// </summary>
-    public static void ApplyDepthStencilState(
-        MyRenderContext rc,
-        IDepthStencilState dss,
-        int stencilRef
-    )
+    public static IDepthStencilState SubstituteState(IDepthStencilState original)
     {
-        if (TryGetSubstitute(dss, out IDepthStencilState substitute, out int refValue))
-        {
-            rc.SetDepthStencilState(substitute, refValue);
-            return;
-        }
+        t_stateSubstituted = false;
 
-        rc.SetDepthStencilState(dss, stencilRef);
-    }
-
-    /// <summary>
-    /// Called for every depth-stencil state change while a GBuffer pass is
-    /// being recorded. Returns a replacement state that enables our stencil
-    /// bit without changing any of the original depth settings.
-    /// </summary>
-    public static bool TryGetSubstitute(
-        IDepthStencilState original,
-        out IDepthStencilState substitute,
-        out int stencilRef
-    )
-    {
-        substitute = null;
-        stencilRef = 0;
-
-        if (!IsActive || s_failed)
-            return false;
+        // Multisampled and stereo views cannot use the mask anyway, and other
+        // stencil users (the game's stereo states, other plugins) must keep
+        // their own bit and comparison. Leave the call alone in both cases.
+        if (!Supported || !IsActive || s_failed)
+            return original;
 
         DepthStencilStateDescription description =
             original != null ? original.Description : DefaultDescription();
 
+        if (description.IsStencilEnabled)
+            return original;
+
         // Decals and transparent geometry only read depth. They must not
         // overwrite the first-surface classification.
         if (!description.IsDepthEnabled || description.DepthWriteMask != DepthWriteMask.All)
-            return false;
+            return original;
 
         bool terrain = t_terrain;
-        stencilRef = terrain ? TerrainRef : 0;
-        substitute = GetOrCreateState(original, description, terrain);
+        IDepthStencilState substitute = GetOrCreateState(original, description, terrain);
 
         if (substitute == null)
-            return false;
+            return original;
+
+        t_stateSubstituted = true;
 
         if (terrain)
             s_markingApplied = true;
 
-        return true;
+        return substitute;
+    }
+
+    /// <summary>
+    /// Second half of a wrapped call: the stencil reference that goes with the
+    /// state returned by <see cref="SubstituteState"/>. Non-terrain draws keep
+    /// whatever reference the original call passed.
+    /// </summary>
+    public static int AdjustStencilRef(int stencilRef)
+    {
+        if (!t_stateSubstituted)
+            return stencilRef;
+
+        t_stateSubstituted = false;
+        return t_terrain ? TerrainRef : stencilRef;
+    }
+
+    /// <summary>
+    /// Called by the transpiler when a call site could not be wrapped, for
+    /// example because the game passed a non-zero stencil reference there. The
+    /// overlay keeps its unmasked look instead of breaking the caller.
+    /// </summary>
+    public static void LogCallSiteNotWrapped(string site)
+    {
+        MyLog.Default.Warning(
+            $"{Plugin.Name}: no wrapable depth-stencil call in {site}; "
+                + "the terrain mask is not applied there"
+        );
     }
 
     public static void OnDeviceReset()
