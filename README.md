@@ -35,8 +35,14 @@ Ice on the dark side of an asteroid, where you would otherwise be flying blind:
 
 ## Honest by design
 
-A detector only reports the slice it actually scanned. Where its data ends, the overlay ends too:
-SeXray does not extrapolate, expand the radius or fill in the gaps.
+SeXray has no data of its own. It uses the same scanned data the vanilla ore detector uses: the
+cells reported in `MyHud.OreMarkers`, limited to the materials each cell's marker names. Nothing
+is extrapolated, no radius is expanded, and no detector is read directly.
+
+Vanilla turns all of that into one averaged label per material, pinned to the nearest marker.
+SeXray draws every reported cell at 1 m instead — that is the only difference. A detector reports
+whole cells and both sides use them as reported, so the overlay covers neither more nor less than
+the vanilla labels do.
 
 ![A detector slice ending](doc/assets/totally-fair.png)
 
