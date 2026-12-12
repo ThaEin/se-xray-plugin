@@ -15,7 +15,7 @@ seen a deposit, SeXray cannot draw it.
 - Install [Pulsar](https://github.com/SpaceGT/Pulsar) for Space Engineers.
 - Add [ThaEin/se-xray-plugin](https://github.com/ThaEin/se-xray-plugin) to Pulsar's plugin list and
   enable **SeXray**.
-- Press **Ctrl+X** in game to switch the overlay on and off. The combination can be rebound in the
+- Press **Alt+X** in game to switch the overlay on and off. The combination can be rebound in the
   plugin's settings dialog, which opens with `Ctrl+Alt+/`.
 
 ## Screenshots

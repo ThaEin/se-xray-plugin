@@ -10,7 +10,9 @@ namespace SeXray;
 
 public class Config : INotifyPropertyChanged
 {
-    private Binding toggleOverlay = new Binding(MyKeys.X, ctrl: true);
+    // Alt+X: Ctrl+X is the game's own CUT_OBJECT binding, so the default must
+    // not use it. Vanilla bindings only ever use one modifier.
+    private Binding toggleOverlay = new Binding(MyKeys.X, alt: true);
 
     // Attribute arguments must be constants, so these are .resx keys. They are
     // translated by KeybindAttribute when the dialog is built.
