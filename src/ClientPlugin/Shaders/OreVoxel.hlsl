@@ -53,7 +53,14 @@ Buffer<uint> Voxels : register(t0);
 Texture2D<uint2> StencilMask : register(t1);
 
 static const int CellSize = 32;
-static const int MaxSteps = 64;
+
+// A ray crossing one 32-voxel cell steps once per voxel boundary it passes,
+// which is 32 * (|dx| + |dy| + |dz|) / max(|dx|, |dy|, |dz|): up to 96 when the
+// ray runs along the cell diagonal. A lower cap (64) made such rays give up
+// before reaching the ore and left thin radial gaps in the overlay, which
+// shifted with the viewing angle. The loop already stops at the cell exit, so
+// this is the exact bound, not a safety margin.
+static const int MaxSteps = 96;
 
 float3 ComputeRay(float2 uv)
 {
